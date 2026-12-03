@@ -1,0 +1,175 @@
+> Generated from [docs/architecture/ISSUES.md](https://github.com/trustmybot/tmb/blob/dev/docs/architecture/ISSUES.md). Edit it there: a change made on the wiki is overwritten.
+
+# Issues: fields and labels
+
+How a project's issue board stays searchable when agents file most of its issues: what an issue's own fields say, what labels say, and where a project sets its labels.
+
+**An issue's type and priority are the remote's own fields. Labels say only what no field says, and the project's list of labels is a setting.**
+
+An issue in tmb's record is a goal with a title, a body, a state of open or closed, one optional milestone, and a type, a priority, labels and assignees, each optional. It carries notes and decisions, and ranked word search finds it by its words ([MEMORY.md](architecture-MEMORY#search)).
+
+**Built** (trustmybot/tmb#417): the label list as a setting, tmb's default list, the check of an issue's labels against it, the triage mark, area labels from the code graph, and an area inferred from the paths an issue names. **Built** (trustmybot/tmb#402): type, priority, labels, assignees and links on an issue, set through issue_create and issue_update, with the label check on both ([how fields and labels are applied](#how-fields-and-labels-are-applied)), and the syncer mirrors the type, labels and assignees. **Planned:** the syncer reading the priority (trustmybot/tmb#402). The syncer already reads the remote's issues, with their type, labels and milestone, into the record ([TRAJECTORY.md](architecture-TRAJECTORY#when-the-syncer-runs)), and a change to a mirrored issue goes to the remote first ([TRAJECTORY.md](architecture-TRAJECTORY#a-change-to-a-mirrored-issue-goes-to-the-remote-first)).
+
+```mermaid
+flowchart LR
+    I[Issue] --> T["Title, body, open or closed"]
+    I --> M["One milestone, optional"]
+    I --> N["Notes and decisions"]
+    I --> F["Type and priority: fields (built)"]
+    I --> L["Labels from the project's list (built)"]
+    C["The project's config file: the list of labels (built)"] -->|"the list of labels"| L
+    F --> H["The remote's own fields"]
+    L --> H2["The remote's labels"]
+```
+
+## Fields before labels
+
+**tmb adds nothing a remote already has.** Where the remote has a field for a fact, the fact is that field, in the record and on the remote.
+
+| Fact | Per issue | In the record | On GitHub |
+|---|---|---|---|
+| Type: what kind of work | Exactly one | A field of the issue | The issue type |
+| Priority: how soon | Exactly one | A field of the issue | The Priority field |
+| Milestone: which body of work | At most one | A field of the issue | The milestone |
+| Everything else worth a search | See [the label groups](#the-label-groups) | Labels | Labels |
+
+- **Example 1.** The planner files a bug it rates high. The issue's type is bug and its priority is high. It carries no label for either.
+- **Example 2.** The Human changes the priority in the browser. The record takes the field's new value ([TRAJECTORY.md](architecture-TRAJECTORY#what-the-record-takes-from-a-github-issue)).
+- **Edge case 1.** The remote has no such field, such as a repo with no issue types. The record still keeps the type and the priority, and a search through tmb still uses them. tmb makes no label to stand in for the field.
+- **Edge case 2.** The remote's field has a value outside tmb's four priorities. The record keeps it as it is and orders it last.
+
+**Built** (trustmybot/tmb#403): tmb's own board uses issue types and the Priority field, not labels; its issue forms set the type. `tmb feedback` sends its report with the issue type Bug, and files it without a type when the repo refuses it, so a report is never lost. The type lands only when the sender can write to the repo ([bug reports, edge case 1](flows-1_INSTALL#bug-reports)). The planner's issue_create sets the type in the record (trustmybot/tmb#402); filing the issue on the remote with it is Planned (trustmybot/tmb#409).
+
+## The label groups
+
+A search is only as good as the labels, so the list is small and closed, with one meaning per label.
+
+- **Why search.** An agent files an issue in seconds, so a board grows faster than one person can read it. Issues are then found by search, whether an agent or the Human is searching.
+- **What breaks search.** A label an agent invented, and a label that means two things.
+
+| Group | Answers | Per issue | Who sets it |
+|---|---|---|---|
+| Area | Which part of the project? | One or more | Whoever files it, or inferred from the paths the issue names |
+| Status | Is it ready to be worked on? | At most one | tmb, when something required is missing |
+| Decision | Did the planner decide something here for the Human? | At most one | the planner |
+| Theme | Which kind of problem is it, whatever the area? | Any number | Whoever files it |
+
+**A type, a priority and an area are required.** An issue without all three is not triaged, and its status says so until it has them.
+
+**Area says where, theme says what kind.**
+
+- **Example 1.** An area is a part of the project, such as its login or its billing.
+- **Example 2.** A theme cuts across areas: a design gap, a prompt problem, a guard that blocks valid work.
+- **Edge case.** One issue does not make a theme. A project adds a theme only once several issues share it.
+
+**Decision is the Human's review queue.** One search shows everything that waits on the Human, with no thread to read.
+
+- **Example 1.** The planner decides something on the Human's behalf in an issue or a pull request. It marks the item as needing the Human and lists those decisions in one section of the body.
+- **Example 2.** The Human has answered. The planner marks the item reviewed.
+
+## The list is a setting
+
+**The project's labels are set in its config file, not in tmb.** The file names the groups, the labels in each with a description, and how many of a group one issue may carry: the `labels` key ([CONFIG.md](architecture-CONFIG#the-labels-list)). tmb ships a default list, so a new project can file and find issues from its first session.
+
+**Built** (trustmybot/tmb#417): the `labels` setting, its rules on every write, the shipped default while it is unset, and one check of an issue's labels against the list. `settings_get` and `tmb config` show the list in force, marked as the default when unset. A hand-edited list that fails the rules is read as the default, and `tmb doctor` names it with the rule. **Built** (trustmybot/tmb#402): the check runs on issue_create and issue_update ([how fields and labels are applied](#how-fields-and-labels-are-applied)).
+
+| Group | Shipped default |
+|---|---|
+| Status, decision | The triage status and the two decision values |
+| Theme | Four problems common to software projects: a design gap, docs that have drifted from the code, a regression, and technical debt |
+| Area | None listed: the code graph's areas are the area labels ([below](#the-list-is-a-setting)) |
+
+- **Example 1.** A project drops the regression theme and adds one of its own. The Human edits the list, and the rules follow the new list at once.
+- **Example 2.** A project wants a fifth group. It adds the group to the list with its labels. tmb treats it as it treats the shipped four.
+- **Edge case 1.** A project already has labels. The planner offers a mapping from them to the groups, and the mapping is part of the setting. Nothing on the remote is renamed, created or removed without the Human's yes.
+- **Edge case 2.** A label the mapping leaves out stays on its issues and is ignored by the rules.
+- **Edge case 3.** The list is edited while issues carry a label it no longer has. The issues keep the label, and the next change to their labels is checked against the new list.
+
+**The record holds what each issue carries, never the list.** The list is a choice, so it is a setting. Which labels an issue has, and each change to them, is what happened, so it is in the record.
+
+**Areas come from the code graph.** After the first index the planner writes the areas: the project's main parts, what their READMEs say they are, and the paths each one covers. It asks nothing, and redraws them when the code graph signals a change ([CODE_GRAPH.md](architecture-CODE_GRAPH#when-the-areas-change)).
+
+**The area labels in force are the code graph's areas** (trustmybot/tmb#417). While the project's list names no area label, the area group holds `area/<name>` for each area of the issue's repo, with the area's purpose as its description. `tests` is one of them. A project that lists its own area labels uses those instead.
+
+- **Why.** The planner writes the areas, so an area label needs no yes from the Human. Only a label the project adds to its list by hand does.
+- **Example.** The planner writes the area billing. `area/billing` is a label at once, and an issue may carry it.
+- **Edge case 4.** A repo has no code yet. Its only area is tests, until an index first finds code and the planner names the rest.
+- **Edge case 5.** An area is removed while issues carry its label. The issues keep the label, as with any label the list no longer has (Edge case 3).
+
+**An area is inferred from the paths an issue names.** When issue_create gives no area label, each path in the title or body that the repo's code graph holds, as a file or as a folder of files, adds the main area of its files.
+
+- **Example.** A body names `src/billing/invoice.ts`. Its main area is billing, so the issue is filed with `area/billing`.
+- **Edge case.** A path the graph does not hold, or one in no area, adds nothing. Unsure means unset ([how fields and labels are applied](#how-fields-and-labels-are-applied)).
+
+## How a label is written
+
+| Rule | Why |
+|---|---|
+| **Group, a slash, then the value, all in lower case with no spaces** | A name with a space must be quoted in every search and every command, and a quoting slip is the commonest way an agent's search goes wrong |
+| **Every label has a description** | An agent that reads the list knows what each label means without guessing from its name |
+| **One meaning per label** | Two labels that could both fit are merged, not kept |
+
+These are the shipped list's rules. A project that maps its own labels keeps their names.
+
+## How fields and labels are applied
+
+An agent picks from the project's list and never invents. tmb checks the rules each time an issue is filed or changed.
+
+```mermaid
+flowchart TD
+    A[An issue is filed, or its fields or labels change] --> B{"Is every label in the project's list?"}
+    B -- no --> X["Refused, naming the allowed values of that group"]
+    B -- yes --> C{"More labels of a group than the list allows?"}
+    C -- yes --> X2["Refused, naming the group and its limit"]
+    C -- no --> D{"Has a type, a priority and an area?"}
+    D -- no --> E["Kept, and marked as needing triage"]
+    D -- yes --> F["Kept, and the triage mark is cleared"]
+    E --> G[The planner or the Human adds what is missing]
+    G --> A
+```
+
+- **The list is the whole vocabulary.** A label outside it is refused. This also keeps text an agent read in an issue from turning into a label.
+- **Unsure means unset.** An agent that cannot tell the type or the area leaves it off, and the issue stays marked for triage. A wrong value hides an issue from every later search; a missing one is found.
+- **A new label needs the Human.** The planner proposes it and the Human adds it to the list.
+- **Edge case.** A label arrives from the remote that is not in the list. The record keeps it, since the remote is the truth for what it holds, and the rules ignore it.
+
+**Built** (trustmybot/tmb#402): issue_create and issue_update take a priority (urgent, high, medium or low), a type, labels and assignees; on issue_update `""` clears a priority or a type, and a list of labels or assignees replaces the whole list. The label check runs on both tools, on the labels given: any refusal fails the call with every reason, and nothing is written.
+
+**Built** (trustmybot/tmb#417): the triage mark. On a local issue, issue_create and issue_update add `status/triage` when the issue lacks a type, a priority or an area label, and take it off once it has all three. A list in force with no `status/triage` gets no mark.
+
+- **Links.** issue_update's `link` and `unlink` add and remove a parent, blocked_by or duplicate_of link to another issue. An issue blocked by an open issue reads as blocked in issue_get and issue_list, and both issues list the link. A link to itself, or two issues blocking each other, is refused. One call's fields and links are written together or not at all.
+- **Order.** issue_list lists newest first, or by priority, urgent first and none last.
+- **Edge case.** issue_update is sent the issue's labels unchanged, after the project's list was narrowed. The label check runs only on a list that differs from the issue's current one, so an unchanged list is accepted, and on a mirrored issue the usual mirrored refusal answers rather than a label refusal.
+- **Edge case.** The issue is mirrored from a remote. tmb cannot write its priority, type, labels or assignees there yet (trustmybot/tmb#70), so a change to them is refused and the record is unchanged, even when the call also changes its title. Links stay in the record and are allowed on any issue. Nor does tmb mark a mirrored issue for triage.
+
+## How a tool names an issue
+
+A tool names an issue by the reference a person reads, not by the record's id. A bare record id is 26 characters nobody can open, so an agent that only has the id writes it where the Human reads it.
+
+- **A tool takes the reference.** Every tool input that names an issue also takes a published issue's reference: `owner/repo#N`, or `#N` when exactly one of the project's remotes holds issue N. That covers issue_get, issue_update and its link targets, issue_note, issue_history, and task_start's issue_id. tmb resolves the reference to the record's issue itself.
+- **An answer carries the reference.** A tool answer about a published issue carries its reference as `ref` beside its id, so the planner names it by that and its title.
+- **Edge case.** `#N` could mean an issue of several remotes in a workspace. The call is refused, and the refusal names each full reference it could mean.
+- **Edge case.** The issue is local only. It has no reference, and the tools take its record id as before.
+
+## One board, two authors
+
+A person and the planner both file issues, and both produce the same issue. One field list serves the web form and the planner's draft, so the two read the same and are triaged by the same rules.
+
+On tmb's own board, a bug report tmb drafts and the web form share one field list. For a project's own board this is Planned (trustmybot/tmb#417).
+
+| Author | Knows | Fills in |
+|---|---|---|
+| A person | What they saw and how badly it blocks them | The form's opening questions |
+| The planner | The part of the code, the versions, the steps and the exact output | Every field it knows |
+
+- **A form asks a person only what they know.** Each issue form requires its opening questions, written in plain words, and nothing that needs knowledge of the project's internals. Everything else is optional.
+- **The planner supplies the rest.** The Human reads the planner's draft whole and says yes before it is filed. An issue a person files with fields left empty is completed at triage, by the planner or the Human.
+- **An empty answer is honest.** A field a person cannot answer stays empty and the issue is marked for triage, by the same rule as a label: a wrong answer misleads every later reader, a missing one is filled in.
+
+## What labels do not do
+
+| They do not | Because |
+|---|---|
+| Say the type or the priority | The remote has a field for each ([Fields before labels](#fields-before-labels)) |
+| Replace the milestone | A milestone says which body of work an issue belongs to, and a feature branch collects the tasks of one topic in it ([3_WORKFLOW.md](flows-3_WORKFLOW)) |
+| Carry state tmb already records | A task's lifecycle and the review unit it started under live in the record, not in labels ([3_TASKS.md](flows-3_TASKS), [3_WORKFLOW.md](flows-3_WORKFLOW)) |

@@ -1,0 +1,430 @@
+> Generated from [docs/contributing/ENUMS.md](https://github.com/trustmybot/tmb/blob/dev/docs/contributing/ENUMS.md). Edit it there: a change made on the wiki is overwritten.
+
+# DB enums
+
+This page lists every set of allowed values in the record and the code graph, and the fixed vocabularies in tmb's code. A value follows an established convention where one exists and is invented only where none applies, the same rule as [`LABELS.md`](contributing-LABELS).
+
+The engine, the role prompts and the planner decide what to do from these values, so a typo or an unannounced rename breaks them without a compile error.
+
+**This page lists the values as the schemas and the code define them.** The [lint guard](#lint-guard), [tests/lint/enums.test.ts](https://github.com/trustmybot/tmb/blob/dev/tests/lint/enums.test.ts), compares it with the code.
+
+## Where a vocabulary is enforced
+
+A vocabulary is owned in one of three places:
+
+- **By the engine, for the record.** The record's schema has no `CHECK` on a list of values ([`TRAJECTORY.md`](architecture-TRAJECTORY#details-schema)). Its lists are in `src/engine/record/values.ts`, with the actor's lists in `src/engine/record/actor.ts`, and each record's fold checks them (`src/engine/record/projections.ts`).
+- **By a `CHECK` in the schema, for the code graph** (`src/engine/graph/database/db.ts`).
+- **By the code that writes it**, for the rest. `tasks.state`, `features.state`, `reviews.verdict`, and `runs.outcome` are such columns. Each table below names its source.
+
+---
+
+## Canonical ENUM tables
+
+### `events.record_kind` — what an event is about
+
+| Value | Projection table |
+|---|---|
+| `issue` | `issues` |
+| `comment` | `comments` |
+| `task` | `tasks` |
+| `feature` | `features` |
+| `run` | `runs` |
+| `check_run` | `check_runs` |
+| `review` | `reviews` |
+| `gate_decision` | `gate_decisions` |
+| `waiver` | `waivers` |
+| `review_mark` | `review_marks` |
+| `setting_change` | `setting_changes` |
+| `freeze` | `freezes` |
+| `feedback_report` | `feedback_reports` |
+| `import` | `imports` |
+| `role_change` | `role_changes` |
+| `role` | `roles` |
+| `repo` | `repos` |
+| `remote` | `remotes` |
+| `milestone` | `milestones` |
+| `pull_request` | `pull_requests` |
+| `session` | `sessions` |
+| `issue_link` | `issue_links` |
+| `doc` | `docs` |
+| `extension` | `extensions` |
+
+The engine checks it. Before schema version 32 a comment was a `discussion`, in the `discussions` table, and a gate decision a `guard_decision`, in `guard_decisions`; an older event keeps its kind as written and reads as the new one.
+
+### `events.type` — event type
+
+| Value | Meaning |
+|---|---|
+| `created` | The record's first event; it makes the projection row |
+| `updated` | A change to the columns the record kind allows to change. A `gate_decision` changes once, from `pending` to its answer. A `session` changes its end and its cost. An `issue_link` changes only its `removed_at`: set when the link is removed, cleared when it is added again. A `doc` changes its location, body, title, purpose or state; retiring it sets its state and keeps its row. An `extension` changes its state and attachments; an uninstall sets its state to `removed` and keeps its row. A `review` changed only once, by the upgrade to version 24, which linked it to its task and its commit (trustmybot/tmb#406). `repo`, `waiver`, `setting_change`, `feedback_report`, `import` and `role_change` have none; a `comment` changes only when it is a mirrored comment |
+
+Owned by the code (`src/engine/record/projections.ts`); no `CHECK`.
+
+### `events.actor_kind` and `actor_role` — who wrote
+
+| Column | Value | Meaning |
+|---|---|---|
+| `actor_kind` | `human` | The Human. Carries no role and no host |
+| `actor_kind` | `agent` | An agent. Carries a role and a host |
+| `actor_kind` | `tmb` | tmb itself, for a write no person or agent made. Carries a source, and no role or host |
+| `actor_role` | `planner` | The host's main agent, addressed as bro |
+| `actor_role` | `worker` | The subagent that carries out one task |
+| `actor_role` | `reviewer` | The agent that judges a branch or a task it did not write |
+| `actor_role` | a created role's name | An agent of a role the project created, in lowercase letters, digits and `-` |
+
+The engine checks it. `runs.role` takes the same values. A `tmb` actor has no role and names its source in `actor_source`: `syncer`, `upgrade`, or `lifecycle`, for a move tmb makes on its own after another one, such as closing an issue whose work is all on the base branch. Only the syncer's events may name a remote account in `actor_remote`, and only an agent's may name its session in `actor_session`.
+
+### `issues.state` — issue lifecycle
+
+| Value | Source | Meaning |
+|---|---|---|
+| `open` | GitHub | Newly created, not yet closed |
+| `closed` | GitHub | Resolved |
+
+These two states deliberately match GitHub's issue states. The engine checks it.
+
+### `issues.priority` — how pressing an issue is
+
+| Value | Source | Meaning |
+|---|---|---|
+| `urgent` | tmb | Comes before everything else |
+| `high` | tmb | Comes next |
+| `medium` | tmb | Comes after high |
+| `low` | tmb | Comes last of the list |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it on tmb's own writes. A value outside the list that the syncer mirrors from the remote is kept as it is and ordered after `low`; an issue with no priority comes last. NULL on an issue from before version 26 (trustmybot/tmb#402).
+
+### `issue_links.kind` — how one issue links to another
+
+| Value | Source | Meaning |
+|---|---|---|
+| `parent` | tmb | The target is the issue's parent |
+| `blocked_by` | tmb | The target blocks the issue: while the target is open, the issue reads as blocked. Two issues never block each other |
+| `duplicate_of` | tmb | The issue duplicates the target |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it (trustmybot/tmb#402).
+
+### `comments.kind` — narrative kind in issue comments
+
+| Value | Source | Meaning |
+|---|---|---|
+| `note` | tmb | Running narrative on an issue |
+| `decision` | tmb | A decision and its reason |
+| `comment` | GitHub | A comment on an issue, mirrored from the remote. Only the syncer writes one |
+
+The engine checks it.
+
+### `milestones.state` — milestone lifecycle
+
+| Value | Source | Meaning |
+|---|---|---|
+| `open` | GitHub | Still taking issues |
+| `closed` | GitHub | Closed on the remote |
+
+The engine checks it.
+
+### `pull_requests.state` — a pull request on the remote
+
+| Value | Source | Meaning |
+|---|---|---|
+| `open` | GitHub | Open, a draft or not |
+| `merged` | GitHub | Merged; final |
+| `closed` | GitHub | Closed without a merge |
+
+The engine checks it.
+
+### `tasks.state` — task lifecycle
+
+| Value | Source | Meaning |
+|---|---|---|
+| `in_progress` | tmb | Started: its worktree is cut and a worker may run on it |
+| `in_review` | tmb | A task on its own branch whose checks passed at its commit; it waits for the reviewer, or for its pull request once passed |
+| `approved` | tmb | A task on its own branch in a repo with no remote whose review passed or was waived; the Human merges it locally |
+| `done` | tmb | Its work is fast-forward merged into its feature branch, or merged |
+| `abandoned` | tmb | Ended by the planner or the Human without its work; `abandon_reason` says why |
+| `failed` | tmb | Its worker stopped on a broken environment or a contradictory spec; the planner reopens it or abandons it |
+
+Owned by the code (`TASK_STATES` in `src/engine/record/values.ts`, named in `src/engine/tools/handlers/common.ts`); no `CHECK`. Before schema version 31 they were `open`, `closed`, `ready` and `dropped`, and `abandon_reason` was `drop_reason`; an older event reads with the new names. [`3_TASKS.md`](flows-3_TASKS) holds the lifecycle. `task_list` also takes `all` as a filter; it is not a state.
+
+### Task move causes
+
+Each move of a task's state names one cause and the id of the record it rests on. They are kept in the task event's data as `cause` and `cause_ref`, with `note` for a move by hand; there is no column. The engine refuses a move without them.
+
+| Value | Move | Rests on |
+|---|---|---|
+| `started` | to `in_progress` | the issue |
+| `folded` | `in_progress` to `done`, on a feature branch | the check run |
+| `checks_passed` | `in_progress` to `in_review`, on its own branch | the check run |
+| `review_failed` | `in_review` to `in_progress` | the review |
+| `rebase_conflict` | `in_review` to `in_progress` | the task's base commit |
+| `rebase_checks_failed` | `in_review` to `in_progress` | the check run |
+| `pull_request_fix` | `in_review` to `in_progress`, by a reopen of a task on its own branch whose pull request is open | the pull request, with the note saying why |
+| `passed_no_remote` | `in_review` to `approved` | the review or the waiver |
+| `merged` | to `done`: its pull request merged, or the base branch holds a covered commit | the pull request, or the commit |
+| `merged_unreviewed` | to `done`, a merge no pass or waiver covered: a bypass | the pull request, or the commit |
+| `merged_locally` | `approved` to `done` | the commit |
+| `base_holds_change` | `in_review` to `done` | the commit |
+| `environment_broken`, `spec_contradictory` | `in_progress` to `failed` | the worker's run |
+| `reopened` | `in_review`, `failed` or `in_progress` to `in_progress`, by any other reopen | the task itself, with the note saying why |
+| `dropped` | to `abandoned` | none; `abandon_reason` is its note |
+
+Owned by the code (`TASK_MOVE_CAUSES` in `src/engine/record/values.ts`). [`3_TASKS.md`](flows-3_TASKS#task-lifecycle) holds the moves.
+
+### `tasks.kind` — who writes the task
+
+| Value | Meaning |
+|---|---|
+| `code` | The change touches code; a worker writes it |
+| `docs` | The change touches only docs or prompts and no behaviour; the planner writes it itself |
+
+Owned by the code (`TASK_KINDS` in `src/engine/tools/handlers/task-inputs.ts`). NULL on a task started before kinds.
+
+### `tasks.review_mode` — the mode a task follows
+
+| Value | Meaning |
+|---|---|
+| `agile` | Reviewed with its feature branch as a whole |
+| `truest` | Reviewed on its own before its pull request |
+
+Set at the task's start from what one branch holds in its branching strategy: `agile` for a topic or an issue, `truest` for a task ([3_WORKFLOW.md](flows-3_WORKFLOW#where-the-branching-strategy-is-set)). The values keep their old names until the stored values are renamed. A task keeps the value of its start. NULL reads as `agile`.
+
+### `tasks.push_result` — the backup push at close
+
+| Value | Meaning |
+|---|---|
+| `pushed` | The push to origin went through |
+| `failed` | The push failed; `push_detail` says why |
+| `skipped` | Nothing was pushed, such as in a repo with no remote |
+
+Owned by the code (`src/engine/tools/handlers/fold.ts`).
+
+### `features.state` — feature branch lifecycle
+
+| Value | Source | Meaning |
+|---|---|---|
+| `open` | tmb | Takes tasks |
+| `approved` | tmb | In a repo with no remote, its review passed or was waived; the Human merges it locally |
+| `pr_open` | tmb | Its pull request is open; it still takes fix tasks |
+| `merged` | GitHub | Its pull request merged, or the local base branch holds its tip; final |
+| `closed` | GitHub | Its pull request closed without a merge; a task or a new pull request reopens it |
+| `abandoned` | tmb | Ended without its work; `abandon_reason` says why |
+
+Owned by the code (`FEATURE_STATES` in `src/engine/record/values.ts`, named in `src/engine/tools/handlers/common.ts`); no `CHECK`. Before schema version 31 `approved` was `ready` and `abandoned` was `dropped`; an older event reads with the new names.
+
+### `reviews.verdict` — reviewer verdict
+
+| Value | Source | Meaning |
+|---|---|---|
+| `pass` | tmb | The commit may go on to its pull request |
+| `fail` | tmb | Blocking findings; a task on its own branch goes back to `in_progress` |
+
+Owned by the code (`VERDICTS` in `src/engine/tools/handlers/review-inputs.ts`). There is no `escalate`. Each entry of `reviews.findings` is `{text, blocking}`.
+
+### `runs.outcome` — how a run ended
+
+| Value | Meaning |
+|---|---|
+| `finished` | The run did what it was started for: a worker's task left `in_progress`, or a reviewer recorded a verdict |
+| `stopped` | The run ended any other way, including a reviewer host's session that ended before a verdict |
+
+Owned by the code (`src/engine/team/host-runs.ts`). NULL while the run is open.
+
+### `runs.stop_cause` — why a stopped run stopped
+
+| Value | Meaning |
+|---|---|
+| `failed` | The agent failed |
+| `max_turns` | The agent hit its turn limit (the Agent SDK's word) |
+| `canceled` | It was stopped from outside: its task was abandoned; `stop_detail` holds the reason |
+| `escalated` | The agent handed the work up |
+| `stuck` | The agent made no progress |
+| `not_started` | The host failed to make the agent after the gate allowed its start; `stop_detail` holds the host's words |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it, and refuses one on any run that did not end `stopped`. NULL when tmb does not know the cause (trustmybot/tmb#256). Before schema version 34 `max_turns` was stored `out_of_turns` and `canceled` was `killed`; the upgrade rewrites the rows, and an older event's old value reads as the new one.
+
+### `runs.usage_source` — where a run's tokens came from
+
+| Value | Meaning |
+|---|---|
+| `transcript` | Read from the host's transcript of the run |
+| `host_report` | Reported by the host some other way |
+| `not_measured` | The stop carried no usage |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it. NULL on a run that ended with no stop, or from before version 25 (trustmybot/tmb#256).
+
+### `check_runs.result` — result of a task's checks
+
+| Value | Meaning |
+|---|---|
+| `passed` | Every command passed |
+| `failed` | A command failed |
+| `not_run` | A command could not start, or was not reached after an earlier one did not pass |
+
+Owned by the code (`src/engine/gates/checks.ts`). Each entry of `check_runs.commands` carries the same three values as its `status`.
+
+### `gate_decisions.decision` — the gate's answer
+
+| Value | Meaning |
+|---|---|
+| `pending` | The gate is still at work on the event; `reason` is empty. Written before the gate's work and answered once (trustmybot/tmb#445) |
+| `allow` | The event goes through |
+| `deny` | The event is refused; `reason` says why |
+
+A decision still `pending` ten minutes after it was written is a finding of `tmb doctor`: its hook hung or crashed. Before schema version 33 a pending decision was stored as `asked`; an older event keeps it as written and reads as `pending`.
+
+The engine checks it.
+
+### `gate_decisions.event` — host events
+
+`event` holds JSON whose `type` is one of the host-neutral events below. Every host adapter raises the same ones (`src/engine/hooks/decide.ts`).
+
+| Value | Raised when |
+|---|---|
+| `session-start` | A host session starts |
+| `before-agent-start` | A subagent is about to start |
+| `agent-start-failed` | A subagent's start failed |
+| `after-agent-stop` | A subagent stopped |
+| `worker-in-folder` | A worker names its task from the folder it works in |
+
+The event's `role` is a role above, `main-agent` for the host's main agent, or `unnamed-agent` when the host does not say which agent is starting.
+
+### `review_marks.kind` and `review_marks.state` — review marks
+
+| Column | Value | Meaning |
+|---|---|---|
+| `kind` | `pass` | The review passed |
+| `kind` | `fail` | The review failed |
+| `kind` | `waiver` | The Human waived the review |
+| `state` | `success` | What GitHub is told for a pass or a waiver, under the status check `tmb/review` |
+| `state` | `failure` | What GitHub is told for a fail |
+
+The engine checks both.
+
+### `role_changes.change` — a grant or a revoke
+
+| Value | Meaning |
+|---|---|
+| `grant` | The role holds the permission |
+| `revoke` | The role does not hold the permission |
+
+The engine checks it. The permissions themselves are the permission table's ([PERMISSIONS.md](architecture-PERMISSIONS)), named in `role_changes.permission`, which was `action` before schema version 33.
+
+### `roles.state` — a created role's life
+
+| Value | Meaning |
+|---|---|
+| `active` | The role exists, and its agent file is written |
+| `deleted` | The role was deleted. Its row stays so the records its agent wrote still name it |
+
+The engine checks it.
+
+### `docs.state` — a design document's life
+
+| Value | Meaning |
+|---|---|
+| `current` | The document describes the repo as it is; a task may name it as its design |
+| `retired` | The document no longer applies. Its row stays, so a task that named it still does, but a new task cannot name it |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it (trustmybot/tmb#302).
+
+### `extensions.kind` — what a project adds to its team
+
+| Value | Meaning |
+|---|---|
+| `agent` | A created agent; its runs name its row |
+| `skill` | A project skill |
+| `tool_server` | A tool server, such as an MCP server |
+| `host_plugin` | A plugin of a host |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it (trustmybot/tmb#468).
+
+### `extensions.state` — an extension's life
+
+| Value | Meaning |
+|---|---|
+| `installed` | It landed and its wiring worked |
+| `broken` | It landed but its wiring failed; the next session start reports it |
+| `removed` | It was uninstalled. Its row stays, because its runs still point at it |
+
+Owned by the code (`src/engine/record/values.ts`). The engine checks it (trustmybot/tmb#468).
+
+---
+
+## Code graph vocabularies
+
+### `edges.resolution`
+
+| Value | Meaning |
+|---|---|
+| `exact` | The target symbol was proved |
+| `name` | The target was matched by name only |
+| `unresolved` | The target could not be resolved |
+
+Schema enforces via `CHECK`. For a call, `edges.call_state` (`resolved`, `external`, `unresolved`) says where it goes. An external call has `resolution = 'unresolved'` and `call_state = 'external'`, and answers show it as external, not as unresolved. `edges.strategy` and `layers.strategy` (`name-based`, `type-based`) say which resolution made an edge or a layer.
+
+### `concepts.kind` and `concepts.status`
+
+| Column | Value | Meaning |
+|---|---|---|
+| `kind` | `flow` | A flow through the code |
+| `kind` | `rule` | A rule the code keeps |
+| `status` | `verified` | Its anchors, and its design page when it names one, were found at the last check |
+| `status` | `broken` | An anchor or its design page is gone; `status_reason` says which |
+
+Schema enforces via `CHECK`.
+
+### `areas.status`
+
+| Value | Meaning |
+|---|---|
+| `ok` | The area matches files |
+| `broken` | The area matches no file |
+| `review` | Its size moved by more than a quarter since it was written; the planner looks at it |
+
+Schema enforces via `CHECK`.
+
+### Owned by the code
+
+| Column | Values |
+|---|---|
+| `layers.layer` | `base`, `task:<id>`, `feature:<id>` |
+| `files.lane` | `test`, `product` |
+| `dirs.summary_source` | `readme`, `none` |
+| `files.summary_source` | `header` (a parsed file), `heading` (a file not parsed), `none` |
+| `files.language_type` | `programming`, `data`, `markup`, `prose`: Linguist's types, null for a file with no language |
+| `symbols.kind` | `file`, `type`, `function`, `method`, `field`, `global_variable`, `data_source`: the node labels ([CODE_GRAPH.md](architecture-CODE_GRAPH#node-labels)) |
+| `edges.kind` | `calls`, `imports`, `instantiates`, `sources`, `runs`, `reads_data`, `writes_data`, `triggers_on`, `bundles`, `reads_config`, `covers` |
+| `misses.lookup` | `code_graph_map`, `code_graph_find`, `code_graph_symbol`, `code_graph_scope` |
+
+Symbol and edge kinds are the one contract every language of the code graph meets (`NODE_LABELS` and `EdgeType` in `src/engine/graph/languages/contract.ts`).
+
+---
+
+## Outside the databases
+
+| Vocabulary | Values | Where |
+|---|---|---|
+| Channel | `dev`, `rc`, `stable` | `src/engine/platform/program.ts` |
+| Operation refusal code | `invalid_input`, `not_found`, `refused` | `src/engine/tools/errors.ts` |
+| Why the record did not open | `missing`, `unreadable`, `newer` | `src/engine/record/open.ts` |
+| `tmb doctor` check status | `ok`, `warn`, `fail` | `src/cli/commands/doctor/types.ts` |
+| Feedback program setting | `on`, `off` | `src/engine/feedback/setting.ts` |
+
+## How to add a new ENUM value
+
+1. Open a PR that adds the value to the schema or code that consumes it, and to this page.
+2. Add a test that covers the new value's path.
+3. A value in a `CHECK`, which only the code graph has, needs a new schema step: SQLite cannot change a `CHECK` in place.
+
+---
+
+## Lint guard
+
+[tests/lint/enums.test.ts](https://github.com/trustmybot/tmb/blob/dev/tests/lint/enums.test.ts) compares every value table on this page with its source in code, in both directions: a value the code has must be documented, and a documented value must be in the code. The record's lists come from `values.ts`, `actor.ts` and the record kinds of `projections.ts`; the code graph's from the `CHECK` lists of a fresh graph database. One table in the test maps each section to its source; a section with no single exported list, such as one whose values are a type or separate constants, is skipped there with its reason. A new section needs a row in that table, or the lint fails.
+
+---
+
+## Related
+
+- [`LABELS.md`](contributing-LABELS) — same governance rule for GH issue labels
+- [`CONFIG.md`](architecture-CONFIG) — the settings keys

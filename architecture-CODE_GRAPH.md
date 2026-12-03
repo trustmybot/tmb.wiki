@@ -1,0 +1,1451 @@
+> Generated from [docs/architecture/CODE_GRAPH.md](https://github.com/trustmybot/tmb/blob/dev/docs/architecture/CODE_GRAPH.md). Edit it there: a change made on the wiki is overwritten.
+
+# Code graph
+
+The code graph is the stable, queryable picture of a project: its directories, files and symbols, and the edges between them. The planner is the architect of every project it works on and reasons from this picture. Agents ask it where something lives and what depends on it, instead of reading whole files.
+
+```mermaid
+flowchart LR
+    G["git: a repo at a commit"] -->|"index"| M["Map: directories, files, functions, edges made on proof"]
+    A["Agents"] -->|"write"| C["Concepts and areas"]
+    M --> Q["Lookups"]
+    C --> Q
+    Q --> P["Planner, worker, reviewer, the Human"]
+```
+
+It is the middle of three levels ([README.md](architecture#three-layers-of-knowledge)), and it bridges the other two.
+
+| Level | Kept in | Holds |
+|---|---|---|
+| High | The design docs | What the system should be, and why |
+| Mid | The code graph | What lives where and what depends on what, derived from the code at each index, so it cannot drift from the code |
+| Low | The codebase | How each step is done |
+
+## Hypotheses
+
+The graph is worth building if its hypotheses hold. H1 to H3 are the core: they decide how deep the graph goes ([Granularity](#granularity)). H4 to H9 are further gains from the same graph. Each is a hypothesis until its measure in [Benchmark](#benchmark) says otherwise. Only H3 has a measure yet, shown and not enforced.
+
+| | Hypothesis | What it needs from the graph | How it is tested |
+|---|---|---|---|
+| H1 | **The planner plans from the design and the graph, and rarely reads code.** So planning costs far fewer tokens | Structure: named symbols and the edges between them ([Granularity](#granularity)). Meaning: [Concepts](#concepts) and [Areas](#areas), because structure alone does not say what code is for | On merged pull requests: the files the planner puts in scope against the files the pull request changed, and the tokens spent with and without the graph |
+| H2 | **The graph shows where design and code no longer agree.** When one side moves, the bridge between them breaks, so both stay fresh | A concept tied to its design page, and a check of what the design states: a flow's order, a rule's guard, which area may depend on which | Drift is injected into a repo, and what the graph flags is counted |
+| H3 | **Against a text search, the graph returns fewer irrelevant matches.** A name such as `app` is written in many places and means many symbols; the graph knows which symbol each one means | Names resolved on proof ([Edges on proof](#edges-on-proof)), and every call it could not resolve reported as unresolved | The same "what uses X" questions asked of two text searches, one for the name as a whole word and one for the name written as a call, and of the graph |
+
+| | Hypothesis | Who gains | What it needs from the graph |
+|---|---|---|---|
+| H4 | **Blast radius.** The reviewer sees what a change may break without reading every caller, so fewer regressions pass review | Reviewer | The relations into each changed symbol, and the tests that cover it |
+| H5 | **Test selection.** "Which tests cover X" lets a task run only the affected tests, and shows the code no test covers | Worker, checks | The edges from tests to what they cover |
+| H6 | **Safer parallel work.** Two tasks collide when one changes what the other depends on, even in different files. The graph warns before both start | Planner | The relations between the symbols in each open task's files |
+| H7 | **Reuse.** "Does something already do this?" is answered before a worker builds a duplicate | Planner | Search over names, summaries and concepts ([Substrate](#substrate)) |
+| H8 | **Data impact.** "What reads or writes table X" scopes a schema change | Planner, reviewer | The read and write edges to [data sources](#data-sources) |
+| H9 | **Memory across sessions.** Concepts and areas keep what one session learned, so the next does not relearn the project | Planner | [Concepts](#concepts) and [Areas](#areas), kept with the code they name |
+
+- **H4 to H9 need nothing deeper than H1 to H3.** Each reads named symbols, files and areas, so none changes the graph's depth. Their tests are Planned and not designed yet ([Outcome measures](#outcome-measures)).
+  - **H4, example.** A task changes `Cart.total`. The reviewer's brief lists the 3 named symbols that depend on it and the 2 tests that cover it.
+  - **H6, example.** One open task changes `parseDate` in `dates.ts`; another edits `report.ts`, which calls it. They share no file, and the graph still names the collision.
+  - **Edge case.** A dependency through an unresolved call is not seen, so a warning that is absent is not proof of safety.
+- **Not a hypothesis: the worker still reads code.** The graph narrows what it reads; it does not replace reading.
+  - **Example.** A worker is about to change `Cart.total`. A text search for "total" returns every use of the word. The graph returns the callers of that one method, and the worker reads only those.
+- **H1, example.** The design says "an order is charged before it is saved". The planner asks for the concept "Checkout", gets `Cart.total`, `chargeCard`, `saveOrder` and `sendReceipt` in that order, and scopes the task to their files without opening one.
+  - **Edge case.** The graph says `chargeCard` calls `retry`, not what `retry` is for. Where no concept or summary says it, the planner reads that one function.
+- **H2 is about the design, not about names.** A function that is renamed still does what the design says. A flow whose steps now run in another order does not.
+  - **Example.** The design says only an admin deletes a user. A new endpoint calls `deleteUser` without `requireAdmin`. That is drift, and the graph should flag it.
+  - **State.** Planned (trustmybot/tmb#471). Today a concept is checked only for whether each anchor, and its design page when it names one, is still there ([Concepts](#concepts)).
+- **H3 claims precision and the identity of a name, not more.**
+  - **Example.** `import { total as sum }` then `sum(cart)`. A search for "total" misses the call; the graph resolves `sum` to `total`.
+  - **Not claimed: higher recall for a name written as it is declared.** A text search already finds nearly every such use.
+  - **Not claimed: search by meaning.** The graph searches by name and by the words in a name ([Substrate](#substrate)).
+  - **Edge case.** `handlers[name](req)` names no function. The graph reports the call as unresolved, and the agent searches by text for it. A miss the graph does not report is the costly one: the agent does not know to look.
+
+The high level comes first: what the graph holds, how its parts connect and why. The per-language cases, the edge cases and the schema's tables are under [Details](#details). How the graph is built, kept fresh and read through a task's overlay is flow 2.2, in [2_CODE_GRAPH.md](flows-2_CODE_GRAPH).
+
+## Terms
+
+| Word | Meaning | Example |
+|---|---|---|
+| Node | One thing in the graph: a directory, a file, or a symbol | The file `cart.ts`; the function `total` in it |
+| Node label | What kind of node it is. [Node labels](#node-labels) lists them | File, Type, Function |
+| Symbol | Something the code declares. Each has a [node label](#node-labels) | `class Cart`, `function total()` |
+| Callable | Code that can be called: a function or a method | `total()`, `Cart.total()` |
+| Name | The word the code uses for a symbol at one place. A name is not the symbol: the same word can mean different symbols in different files, and one symbol can be reached under several names | `total` in `cart.ts` and `total` in `report.ts` are two symbols. `import { total as sum }` makes `sum` a second name for one symbol |
+| Qualified name | A symbol's full name inside its file, which tells it apart from others of the same name | `Cart.total` |
+| Edge | A relation between two nodes: a call, an import, a database read or write, or a test covering code. Each edge is a must edge or a may edge | `checkout()` calls `Cart.total` |
+| Must edge | An edge the language's own rules prove: the name written there binds to that declaration. It says where the name points, not that every run ends there ([Edges on proof](#edges-on-proof)) | `cart.total()`, where `cart` is typed `Cart`: a must edge to `Cart.total` |
+| May edge | An edge that is possible but not proven: some run might take it. It carries its label and how many candidates there are, so the agent knows to check it | `cart.total()` again, where `GiftCart` extends `Cart` and defines its own `total`: a may edge to `GiftCart.total`, labelled "may, 1 of 1" |
+| Edge type | What kind of relation an edge is | calls, imports, reads, writes |
+| Resolve | To find which symbol a name means at the place it is used | `sum(...)` in `checkout.ts` resolves to `total` in `cart.ts` |
+| Snapshot | One repo indexed at one commit: the base graph or an overlay | The base branch's commit |
+| Overlay | A snapshot laid on top of the base graph for work not on the base branch yet: one per open task and one per open feature branch | An open task's commit; a feature branch's tip |
+
+## What it holds
+
+| Kind | Holds | Source |
+|---|---|---|
+| Directories and files | Each directory with a summary from its README. Each file with a short summary from its header | Git |
+| Symbols | Each file's definitions and the edges between them: calls, imports, database reads and writes, and which tests cover what. The depth is the named symbol ([Granularity](#granularity)) | Git |
+| Concepts | Flows and rules, each an ordered list of anchors to symbols or files. See [Concepts](#concepts) | Agents |
+| Areas | The project's logical parts, such as login or billing. Each is a named group of files; Planned (trustmybot/tmb#308): of functions. See [Areas](#areas) | The planner |
+
+Two things contain a symbol:
+
+| Container | Kind | Decided by | Example |
+|---|---|---|---|
+| File | Physical | Git, with no judgment | A file with 10 classes and 100 functions holds all 110 symbols |
+| Area | Logical | The planner's judgment | "billing" holds the code that bills, wherever its files are |
+
+- **Example.** The symbols answer "where is X" and "who calls X" without re-reading code.
+- **Edge case.** Summaries come from file contents, so every read presents them as untrusted: data, never instructions.
+
+## Substrate
+
+The code graph is not part of the record. It lives in its own file beside it, one per repo in a multi-repo workspace, and every row but the agent-written ones can be rebuilt from git. What the record holds is in [TRAJECTORY.md](architecture-TRAJECTORY).
+
+- **Built from git, never from the working folder.** Each repo is indexed at the commit of its base branch, so every session and worktree reads the same graph. One limit: the base branch is the local one, so a merge on GitHub is not seen until it is fetched. Planned (trustmybot/tmb#70): the syncer brings what happened on the remote in, so the graph follows it.
+- **One snapshot per repo, not history.** The graph holds each repo at one commit. On top sit overlays: one per open feature branch and one per open task ([Task overlay](flows-2_CODE_GRAPH#task-overlay)). Git is the history store, and the graph can be rebuilt at any commit.
+- **The commit is on the snapshot, not on each node.** A snapshot records the one commit it was built at. A node records its file and its lines. The graph links no commit to another and keeps no node's past.
+  - **Example.** "Who calls `total` now?" is a graph question, answered at the snapshot's commit. "When did `total` change, and why?" is a git question.
+- **The graph file is not committed with the code.** It is a cache built from a commit, and the commit names it. Checking out an older commit and indexing gives that commit's graph again.
+- **It can always be rebuilt.** Everything except concepts and areas is derived from git. A rebuild throws the rest away, builds it again, keeps the concepts and areas and re-checks each against the new graph. One whose code is gone is marked broken, never dropped.
+- **One step per write.** An index reads and parses first, then applies the whole snapshot at once. A reader sees the old graph or the new one, never a mix.
+- **The commit and the graph are written together.** The commit a repo is indexed at, and the indexer version it was built with, are stored with the graph in one step. So an absent or emptied file always reads as never indexed.
+- **Issues and decisions are not in the graph.** The record already ties a commit to its task and its issue. A concept may name the design page it carries out, by the doc's path ([Concepts](#concepts)).
+- **A symbol's answer names the issues that changed its file (trustmybot/tmb#470).** The symbol lookup joins them from the record when it answers, and nothing is stored in the graph. A task's commit names the files it changed, and the task names its issue. The answer lists at most the 5 newest issues, by when the task closed, each once.
+  - **Example.** The planner looks up `chargeCard` in `src/pay/charge.ts`. The answer adds "Retry a declined card" and "Charge in the buyer's currency", the two issues whose tasks changed that file.
+  - **Only the symbol lookup names them.** Search and scope answers hold many files, and the issues of each would pass the answer's cap.
+  - **Edge case 1.** Three tasks of one issue changed the file. The issue is listed once, at its newest task.
+  - **Edge case 2.** Git no longer has a task's commit. That task names no file, and its issue is left out.
+  - **Edge case 3.** A task changed another function in the same file. Its issue is still listed: the join is by file. A join by the symbol's own lines is a possible later refinement.
+  - **Edge case 4.** A task is read at its closing commit, compared with that commit's first parent. A task with several commits names only the files of its last one.
+  - **Edge case 5.** One lookup reads only the repo's 200 newest closed tasks that have a commit, so its cost stays bounded. An issue whose tasks on the file all closed before those 200 is left out. Example: a file last changed 300 closed tasks ago names no issue.
+- **Indexing is not part of the record.** The record holds no entry for an index run. The graph file keeps, for each repo, the commit it was built at, when, and what it holds.
+- **It works offline.** Indexing needs no network. Search is by name and by the words in a name; search by meaning is left out ([MEMORY.md](architecture-MEMORY#search)).
+- **Edge case.** A newer tmb made the graph file. The graph is refused, and the refusal says to update tmb.
+
+## Every function
+
+Today the graph stores code at function level, and no function is left out. The depth it aims for is the named symbol, and what is stored below it today is to be removed ([Granularity](#granularity)).
+
+- **Every function is a node, unnamed ones included**, in every language that has the lookup ([Languages](#languages)). Each symbol has an edge to what contains it: a function, a class or the file.
+  - **What an unnamed function is.** A function written as a value with no name: an arrow function or a function expression in TypeScript and JavaScript, a `lambda` in Python. A nested helper that has a name is a named function, not this.
+  - **Example.** In `items.map(x => x.price)` the callback is an unnamed function. Its node is named by where it is used, here the callback of `map`, or else by its line.
+  - **Why it is a node.** A call made inside a callback needs an owner, and the count of functions can then be checked one to one against the compiler's list.
+- **Unnamed functions never show to a reader.** They stay out of search, and a lookup names the nearest named function instead.
+  - **Example.** A test calls `total()` inside `it("adds", () => { ... })`. The answer to "who calls `total`" names the nearest named function around the callback, not the callback.
+  - **Its edges can leave the file.** Nothing in another file can call a function with no name, but the calls it makes can reach any file, so they need this owner.
+- **A recall test holds it at 100%** ([Benchmark](#benchmark)).
+- **Nothing is skipped in silence.** A file that could not be parsed is in the graph as a file marked so, and indexing prints how many there are. "Not parsed" means only a file in a language tmb reads that failed to parse.
+- **What the graph does not read is named and counted.**
+  - **Example.** A lookup finds nothing. Its answer names the unread languages, so "not there" is never mistaken for "not read". A lookup of a file in an unread language says the file is there and its language is not read.
+- **A minified file is kept as a file and not parsed**, whatever its name. The test is the one used by [GitHub Linguist](https://github.com/github-linguist/linguist), the library GitHub uses to tell a repo's languages and to mark vendored and generated files: lines that average more than 110 characters. It holds for TypeScript and JavaScript.
+  - **Why.** One bundle of one line can add thousands of functions and answer a search first.
+- **A file's language comes from Linguist's data**, and the repo's `.gitattributes` wins. What happens to each file, what is left out by rule, and how a shared file ending is settled, are in [What is not read, and a file's language](#what-is-not-read-and-a-files-language).
+  - **Example.** `Makefile` is Makefile by its name. `run` has no ending and starts with `#!/usr/bin/env python3`, so it is Python.
+
+### Granularity
+
+**The graph's depth is the named symbol**: a type, a top-level function, a method, a field, a global variable. A plan and a design speak of these, never of a line or a callback. A deeper graph is not a better one: each level below costs indexing time, storage and, in a dynamic language, a parser of its own, and no hypothesis reads it.
+
+| Part | The rule | Why |
+|---|---|---|
+| Nodes | Named symbols. A function nested in another, and an unnamed function, is not a node; its calls belong to the named symbol around it | What a lookup, a search and a concept's anchor name |
+| Edges | One relation per pair of named symbols, however many call sites make it | The planner asks what depends on X, and one caller is one answer |
+| Unresolved calls | Counted per named symbol ([Edges on proof](#edges-on-proof)) | H3: a miss the graph reports sends the agent to a text search; a silent one does not |
+| Rolled up | Files and areas | The map, a task's scope, and which area depends on which |
+
+- **Example.** `checkout` calls `Cart.total` at three lines, and a callback inside `checkout` calls it once more. The graph holds two nodes and one relation, `checkout` to `Cart.total`.
+  - **Edge case 1.** A helper `retry` is defined inside `chargeCard` and called only there. It is not a node; what `retry` calls is a relation from `chargeCard`.
+  - **Edge case 2.** A decorator returns a wrapper defined inside it. The wrapper is not a node, and no edge leads into it ([The three states of a call site](#the-three-states-of-a-call-site)).
+- **State.** Today every function is a node, nested and unnamed ones included, and they are hidden from answers ([Every function](#every-function)). Planned ([Planned](#planned)): they stop being nodes. Until then nothing new is built on them, and the relation-level scores already leave them out.
+- **The rule for going deeper.** A level below the named symbol, or a new [complementary module](#complementary-modules-for-dynamic-languages), is added only when it improves an [outcome measure](#outcome-measures) of a hypothesis. A higher score per call site is not a reason.
+  - **Example.** A Python module that followed decorators into the wrappers they return was built and retired. On 11 public repos it raised runtime recall by 3.5 points per call site and by about 1 point per relation between named symbols; most of that gain started in test files.
+  - **Edge case.** The fixture module raised recall per relation by 6.5 points on the same repos, since it resolves calls between named symbols. It stays.
+- **File level alone is too coarse.** A graph of which file imports which cannot say which symbol in the file is meant.
+  - **Example.** `models.py` holds `User`, `Order` and `Invoice`. At file level a change to `Invoice` reaches every file that imports `models.py`. At symbol level it reaches the code that uses `Invoice`.
+  - **Edge case.** The design's rule is about one method, "only an admin calls `deleteUser`". No file-level graph can check it, so H2 needs the method.
+- **A method's edges need the type of the thing it is called on.** `user.save()` and `order.save()` are told apart only by type, which is why the language's own tool makes the edges ([Name-based and type-based resolution](#name-based-and-type-based-resolution)).
+- **Nothing lower is a node.** A local cannot be reached from another callable, so no question across the code needs it ([Node labels](#node-labels)).
+- **The scores follow the same levels.** An edge is scored as a relation between two named symbols, and between two files ([Benchmark](#benchmark)): built for Python's runtime recall; Planned for the compiler's ground truth and the other languages, which are scored per call site.
+
+### Node labels
+
+The graph uses one set of node labels for every language. Each language module maps its own syntax to them. The stored labels are this set, each stored under its name here in lower case. The lowest node is a callable or a field. Inside a function, only a function or a type declared there is a node ([Every function](#every-function)); every other name in it is a local.
+
+| Node label | Meaning, in any language | A node |
+|---|---|---|
+| File | One source file. The physical container | Yes |
+| Type | A named shape that holds members: a class, an interface, a struct, a trait | Yes |
+| Function | A callable declared outside any type | Yes |
+| Method | A callable declared inside a type. It may need an object or only the type | Yes |
+| Constructor | The method that runs when an object is made | Yes, as a method |
+| Accessor | A method that is called like a field: a getter or a setter | Yes, as a method |
+| Unnamed function | A callable written as a value with no name | Yes, hidden: a function or a method, marked unnamed |
+| Field | Data stored on a type or on each of its objects | TypeScript, JavaScript, Python, Java, Go, C and C++. Planned (trustmybot/tmb#312): the other languages, and read and write edges |
+| Global variable | A constant or variable declared outside any type or function, each name a destructuring binds included | Yes |
+| Data source | A place the code reads or writes data: a table, a bucket, a collection, a queue ([Data sources](#data-sources)) | A table, a database and a queue. Planned (trustmybot/tmb#398): a bucket and a collection |
+| Local | A variable, a parameter or a statement inside a callable; a name bound by a block, a loop or a catch at file level, when the language's scope rule hides it from the rest of the file | No |
+
+- **Everything is a node, and the graph judges nothing.** A member is in the graph whether or not anything uses it. Showing it costs almost nothing; deciding which members matter would cost a judgment on every one.
+- **What uses a symbol is read from its edges.** A symbol with edges from outside its type or file has users there. One with none has none yet.
+  - **Example.** `Cart.total` has callers in three files, so a change to it reaches them. `Cart.recount` is called only inside `Cart`, so a change to it stays there. Both are nodes; the edges tell them apart.
+  - **Edge case.** A static method is no different: `Cart.round(x)` may be called from anywhere, and its edges show from where.
+- **A member is always inside its type.** A method, a constructor, an accessor and a field are never standalone nodes: each is held by its type and named through it, as `Cart.total`.
+- **Why it stops at callables and fields.** A local cannot be reached from another callable, so no question across the code needs it.
+
+How TypeScript and Python write each node label, what a resolution rule means by a class, where a symbol's lines start, and which names the language's scope rule makes global variables are in [Node labels: cases](#node-labels-cases).
+
+### Languages
+
+Each language is a module of its own. Every module answers the same questions for the engine, and one list names the modules, so adding a language touches nothing else. A language's parser loads only when a file in that language is read.
+
+| Module | Every function a node | Lookup the way the language does it |
+|---|---|---|
+| TypeScript, TSX and JavaScript, one module | Yes | Yes |
+| Python | Yes | Yes |
+| Go | Yes | Yes |
+| Java | Yes | Yes |
+| Rust | Yes | Yes |
+| C, C++ | Yes, except a function that only a macro's expansion defines: name-based resolution expands no macro (Planned, trustmybot/tmb#431: clangd supplies these) | Yes |
+| bash, SQL, Perl | Planned (trustmybot/tmb#141) | No |
+
+## Edges on proof
+
+An edge is made on proof, and what is not proven is said so. The two errors do not cost the same. A wrong edge is checked when the agent reads the code it points to. A missed edge is rarely checked again, because the agent does not know it is missing. So a call the graph cannot resolve is reported as unresolved, never dropped in silence. Finding every real edge is the aim, not a promise: no static analysis finds every call a dynamic language makes ([References](#references)). Static analysis names the two kinds must and may; code-navigation tools show the same split as precise and search-based results ([References](#references)).
+
+- **Must edges are the default.** A must edge is proven by the language's own binding of the name: the rules of the language, applied to the code as written, say the name points at that declaration. A wrong must edge is a bug.
+  - **Example.** `cart.total()`, where `cart` is typed `Cart`. The language looks `total` up on `Cart` and finds `Cart.total`: a must edge.
+  - **Edge case.** A must edge does not say every run ends in that declaration. When `cart` holds a `GiftCart` that defines its own `total`, the run takes `GiftCart.total`. The must edge to `Cart.total` is still right: it is what the name binds to, and what the agent must read first. The override is a may edge, below.
+- **May edges raise recall.** Where the code allows a target that no proof picks, the graph adds a may edge to each possible target. Each carries the label may and its candidate count, the number of may edges that call site has, shown as "may, 1 of N". The count is never capped: a call with 30 candidates says 30, so the agent knows how much there is to check.
+- **A may edge is never counted or shown as a must edge.** A lookup, a count or a score that does not ask for may edges gets must edges only. An answer that shows may edges lists them apart from the must edges, each with its label.
+  - **Example.** "What uses `GiftCart.total`" answers with its callers by must edge, then, apart, the call `cart.total()` in `checkout`, labelled "may, 1 of 1".
+  - **Edge case.** A caller count on a symbol's card stays the count of must edges. The may edges are a second count beside it, never added to it.
+- **The first may edges are dispatch to an override.** A method call through a value has a must edge to the method the value's class gives. At run time the value may be of a subclass that overrides the method, so each override in the repo gets a may edge. This is Class Hierarchy Analysis ([References](#references)). Built for Python in type-based resolution; Planned ([Planned](#planned)) for the other languages and for name-based resolution.
+  - **The rule.** The call has a must edge to `B.m`, and the value it is called on is typed as a class `S` of the repo: `B` itself, or a subclass that inherits `m`. Each class of the repo below `S`, at any depth, that defines its own `m` is a candidate, and the call gets a may edge to that `m`. When the tool gives no class for the value, `S` is `B`.
+  - **Example.** `Shape.area` is overridden by `Circle` and `Square`. `def paint(s: Shape): s.area()` gets a must edge to `Shape.area`, and may edges to `Circle.area` and `Square.area`, each labelled "may, 1 of 2".
+  - **Edge case 1.** `self.render()` inside a method of `View`. `self` is a value, so each override of `render` below `View` gets a may edge. This is the common case: a base class method that calls a step its subclasses fill in.
+  - **Edge case 2.** `super().area()` names the next class in line by rule, and `Shape.area(s)` is written on the class. Neither is picked by the value's class, so neither gets a may edge.
+  - **Edge case 3.** A name-mangled method, `self.__check()`. Python rewrites the name per class, so a subclass cannot override it: no may edge.
+  - **Edge case 4.** `class Ring(make_base()):`, or a parent class outside the repo. A class counts as below `S` only through parent classes the tool answers with one class of the repo. A parent the tool cannot name that way breaks the chain there, and classes reached only through it are no candidates.
+  - **Edge case 5.** A subclass that inherits `m` and does not define it is no candidate: the must edge already names the method it runs. A subclass of it that defines `m` is one.
+  - **Edge case 6.** A call that is unresolved or external gets no may edge. A may edge is added only beside a must edge, and the call site's state ([the three states](#the-three-states-of-a-call-site)) does not change.
+  - **Edge case 7.** A may edge the rule did not license, such as one to a method of a class not below `S`, is a bug, as a wrong must edge is.
+- **Other may edges are Planned** ([Planned](#planned)): a callee reached through a value, such as a function passed as an argument, and a class that fits a protocol without naming it. A call the tool answers with several declarations it proves, such as a union, keeps a must edge to each today ([from the tool's answer to an edge](#type-based-resolution-from-the-tools-answer-to-an-edge)); labelling those "1 of N" is Planned too.
+- **Precision has a floor.** Edges are added for recall only while precision of all edges stays at or above its floor ([Benchmark](#benchmark)).
+- **What is still not resolved is reported as unresolved**, and the agent searches by text for it.
+
+**How a name is resolved.** Not by searching for the word. tmb parses each file into its syntax tree with a parser (tree-sitter), so it knows which words are calls and imports and which are variables, strings or comments. It then resolves each called or imported name by the language's own scope rules, the way the compiler would. This is name-based resolution. It runs no compiler; the TypeScript compiler is the independent check that every edge it makes is right ([Benchmark](#benchmark)). Asking the compiler itself is type-based resolution ([Name-based and type-based resolution](#name-based-and-type-based-resolution)).
+
+```mermaid
+flowchart TD
+    A[A call or an import uses a name] --> B["Look it up as the language does: the function, the functions around it, the file, then its imports"]
+    B --> C{First place that has the name}
+    C -- "a function in the repo" --> L[Edge]
+    C -- "an import" --> D{Resolves to a file of the repo?}
+    C -- "something else, or nowhere" --> U["No edge; reported as unresolved"]
+    D -- "no: an external package" --> O["No edge, and not a miss"]
+    D -- "no: the repo's own code" --> M["No edge; counted as a miss"]
+    D -- yes --> E{Is the name re-exported there?}
+    E -- no --> L
+    E -- yes --> F["Follow the chain step by step"]
+    F -- "each step proven" --> L
+    F -- "a file seen twice, or a step not proven" --> U
+```
+
+- **Example 1.** Two files each declare `total`. A call in `checkout.ts` resolves to the one `checkout.ts` imports, never to the other.
+- **Example 2.** A function calls a name imported from an external package: no edge, and not a miss. External means a package the project installs, such as one from a public registry. A package that lives in the same repo is the repo's own code and is resolved.
+- **Edge case.** `import pkg` followed by `pkg.f()`. Proving the call needs the type of the thing it is called on, so there is no edge.
+- **Misses are counted.** Each build counts the imports that name the repo's own code and resolve to no file, and indexing prints the count.
+
+Which written type proves a method call, the lookup order, imports through an alias or a package name, re-exports and an import that names a folder are in [How a name is looked up](#how-a-name-is-looked-up).
+
+### The three states of a call site
+
+Every call site is in exactly one state, and a function's answer gives the count of each.
+
+| State | Meaning | Example |
+|---|---|---|
+| Resolved | Proven to reach a symbol in the repo | `total()` declared in the same file |
+| External | Proven to reach code outside the repo: an installed package or the language's built-ins | `import pkg` then `pkg.f()`; `JSON.parse()` |
+| Unresolved | Neither is proven. The agent searches by text for these | `c.total()` where the type of `c` is not written |
+
+- **What a call site is.** A place where the code runs a callable: a call, a construction with `new` or by a class's name, a tagged template, a dynamic import, a call to the parent's constructor, and a decorator written as a call, `@cache()`.
+  - **Not a call.** Naming a parent class, a JSX element, and a decorator written as a bare name, `@cache`. They are uses, and belong with what depends on a symbol beyond calls (trustmybot/tmb#148).
+  - **A bare decorator, example.** `@cache` above `def total()` makes Python run `cache(total)` once, when the file loads. `total` never calls `cache`, so there is no call edge; the use, `total` depends on `cache`, arrives with those edges. `@cache()` is a written call to `cache` and resolves like any call. Neither gets an edge into a wrapper that `cache` returns ([Granularity](#granularity)).
+- **A function's answer lists each call with its state.** A resolved call names the file of its definition. Any other call says external or unresolved, as its count does. An external call is never counted as unresolved.
+  - **Example.** `return items.reduce(add, 0)` with type-based resolution: the answer lists `reduce  external`, and the count says 1 external.
+  - **Two columns say "unresolved".** Every edge's resolution says how its target was found, and "unresolved" there means it has no target node. A call's state says why: an external call also has no target node, but its state is external, not unresolved.
+- **The nearest callable around a call owns it.** A call in an unnamed function is answered under the nearest named one. A field's value, a decorator and a parameter's default each have their own owner ([Who owns a call](#who-owns-a-call)).
+- **A built-in is external only when nothing nearer declares the name.** The scope and the repo are looked up first, so a repo function named `parse` is never taken for the built-in.
+- **The lists of built-ins are generated, never written by hand.** Each language module's list comes from the language's own tool, and a test fails when it is stale.
+- **Edge case.** A language with no lookup of its own (bash, Perl, SQL): its calls get no state and are counted apart, so 100% holds for the languages that have one.
+
+## Name-based and type-based resolution
+
+tmb builds two ways to resolve names, side by side, and the benchmark compares them.
+
+| | Name-based resolution | Type-based resolution: the language's own tool |
+|---|---|---|
+| Makes edges with | The syntax tree and tmb's lookup rules ([Edges on proof](#edges-on-proof)) | The language's compiler or indexer, which knows types |
+| Needs | Nothing installed | The tool, and the project set up for it |
+| Strong at | Any repo, any commit, offline | A method call on an object, an inherited method, a worked-out type |
+| Weak at | Calls that need a type | A repo that is not set up, a language with no tool, a commit the tool did not index |
+
+- **The rule is the same for both.** A must edge is made only on proof. In type-based resolution the proof is the compiler's own answer for that name. May edges ([Edges on proof](#edges-on-proof)) are made in type-based resolution only.
+- **The nodes are the same for both.** The built-in parser decides which symbols exist. Each adds edges and never adds or removes a node, so the two are compared edge by edge.
+- **The language's tool is the default.** Where a language has a tool, type-based resolution makes its edges. Name-based resolution serves a language with no tool and is the fallback. tmb does not try to beat a language's own compiler, and a user trusts the compiler's answer more than tmb's.
+- **Which tool: the official compiler first, then a reputable open source tool.** The choice is made by an A/B test on the benchmark, not by the word "official".
+  - **Example 1.** TypeScript and JavaScript have an official compiler that knows types. It is the first candidate, and it is tested against the open source tools.
+  - **Example 2.** Python's own compiler knows no types. Its candidates are the reputable type checkers, tested against each other.
+  - **Edge case.** The official tool scores worse than an open source one. The open source one is used.
+- **A setting picks the resolution**, per repo ([CONFIG.md](architecture-CONFIG)). Every edge records the resolution that made it.
+- **When the tool cannot run, name-based resolution builds the graph.** A carried tool cannot run when it fails to load or stops with an error; a tool tmb does not carry cannot run when the repo is not set up for it. Every edge records name-based resolution. The repo's graph records that the language's tool was asked for and why it did not run, and the answer's freshness says so.
+- **The tool's answer stands, and type-based resolution runs no code of the repo.** A dynamic language is the one exception: a complementary module may tell the tool a type it cannot infer, on a documented rule of the language or of a framework ([Complementary modules for dynamic languages](#complementary-modules-for-dynamic-languages)). How the answer becomes an edge, when a type-based graph is stale, and what each language's tool reads are in [Type-based resolution: from the tool's answer to an edge](#type-based-resolution-from-the-tools-answer-to-an-edge) and [Type-based resolution per language](#type-based-resolution-per-language).
+- **tmb uses only its pinned TypeScript compiler and its pinned pyright.** It never uses the repo's own copy or one on the machine's PATH, so one tmb gives one answer. Each comes with its standard library files, which it needs to know the language's built-ins. A tool is loaded only when type-based resolution builds a graph, so no other command starts slower for it.
+- **tmb installs nothing while it builds a graph.** It never installs a project's dependencies, and it installs a tool only when asked ([where a language's tool comes from](#where-a-languages-tool-comes-from)), and an index is used only for the commit it was made at.
+  - **Example.** `const c = makeCart(); c.total()`. Name-based resolution has no written type for `c`, so no edge. Type-based resolution asks the compiler, which knows `makeCart` returns a `Cart`, and resolves the call to `Cart.total`.
+- **Name-based resolution does not grow toward what a tool does.** Where a language has a tool, an edge name-based resolution misses is the tool's to make. Name-based resolution grows only for a language with no tool.
+- **No rule is written for one repo.** A rule in either resolution is the language's rule. Neither names a benchmark repo, a file or a symbol of one, and a failing benchmark case is fixed by the rule or left unresolved.
+
+### Where a language's tool comes from
+
+The tmb program carries no language tool. The TypeScript compiler and pyright are installed like the others, so a developer who writes neither language carries neither tool.
+
+**A tool is found or installed once per machine, and only for a language a repo uses.** tmb is installed once per machine, and so is each tool. Installing tmb installs no tool.
+
+```mermaid
+flowchart LR
+    N["A repo uses a language"] --> U{"The user's own copy?"}
+    U -->|"yes, at a version tmb supports"| R["Use it"]
+    U -->|"no"| T{"A copy in tmb's tools folder?"}
+    T -->|"yes"| R
+    T -->|"no"| I{"Install allowed?"}
+    I -->|"yes"| D["Install the pinned version"] --> R
+    I -->|"no"| A["Name-based resolution, and the answer names the missing tool"]
+```
+
+- **The user's copy comes first.** A copy on the machine at or above the lowest version tmb supports is used as it is. tmb installs no second one.
+  - **Example.** A machine has no clangd. tmb installs its pinned clangd into its tools folder, once, for every project on the machine.
+- **Only what a repo needs.** A tool is looked for when a repo in its language is indexed.
+- **tmb installs a tool, never a language.** The `go` command, a JDK, the Rust toolchain and a Python environment are the user's. A repo cannot be built on a machine without them, and they are too large to add unasked.
+- **An install is asked for, checked, and never part of a read.** `tmb tools install` installs the tools the repo's languages miss, or one language's. Running the command is the yes: it asks nothing. `tmb init` asks nothing either ([2_ONBOARD.md](flows-2_ONBOARD#init-asks-nothing)): it names the missing tools and the command. A read of the graph downloads nothing: it uses name-based resolution and names the command.
+- **The snapshot records whose copy built it**, with its version, so an answer can say which tool it rests on and a changed copy rebuilds the snapshot.
+- **`tmb tools` lists them.** For each language in the repo: the tool, whose copy, its version, or that it is missing.
+- **Edge case.** A copy of the TypeScript compiler or pyright in the repo's `node_modules` or on the PATH is never used. Their answers change from version to version, and each is a small library tmb loads, so tmb installs its pinned one and one tmb gives one answer.
+
+Each language's tool and what tmb installs for it, the lowest version of each tool, the path setting, how an install is checked and how Go's helper is built are in [Finding and installing a tool: cases](#finding-and-installing-a-tool-cases).
+
+## Data sources
+
+The graph is a code graph, not a data graph. A data source is a leaf at its edge: the graph says which code reads or writes it and never what is inside it.
+
+| Level | Example | In the graph |
+|---|---|---|
+| Kind and name | `saveOrder` writes the table `orders` | Yes |
+| Kind only | `exportReport` writes to object storage | Yes, when the code does not state the name |
+| Inside the store | Columns, keys, lineage between tables | No |
+
+- **A data source is one node: its kind and its name.** It has no members and no edges to another data source. The edges are reads and writes, from the code that touches it.
+  - **Example.** A task changes the table `orders`. The graph answers which functions read or write `orders`, so the worker reads those and not the whole repo.
+- **Whatever a statement names as a table is a table node.** The graph does not judge which tables matter.
+- **A table's name is its last part.** `main.orders` and `orders` are one node. The graph does not know which database a statement runs on, so two databases that each hold an `orders` share one node.
+- **A name the code does not state gives the kind alone.** This holds for a table as for a bucket.
+- **A data source belongs to no file.** It is one node for the repo, wherever its name is written. A trigger is code, so it lives where it is written: in its file, or in the function that holds its string.
+- **The names come from a tool.** A table name in an SQL statement, in a file or in a string in code, comes from an SQL parser chosen as every tool is ([Name-based and type-based resolution](#name-based-and-type-based-resolution)). A call that reaches a store is known from the call's own answer: it is external, to a package.
+- **SQL in a string is found by parsing it.** Any string that starts like a statement is given to the parser, in any letter case. An interpolated value becomes a placeholder. A table counts only when the statement parses cleanly.
+  - **Example 1.** `"select * from orders where id = " + id` parses, so it is a read of `orders`.
+  - **Example 2.** The label `"Insert row"` starts like a statement and does not parse, so it gives nothing.
+- **A pipeline's own graph is not rebuilt.** A tool that runs steps as a graph draws it itself. The functions its steps run are ordinary code nodes.
+- **The list of store packages is generated, never written by hand.** It joins two sources from the OpenTelemetry project at pinned commits: its list of store systems, and its instrumentations, which say which package reaches which system. Planned (trustmybot/tmb#378): the list is generated, and no call gets an edge to a store through it yet.
+
+The examples of each rule, triggers, indexes, the SQL parser and its dialects are in [Data sources: cases](#data-sources-cases).
+
+Four kinds of call give no edge, listed at the end of the same section.
+
+## Concepts
+
+A concept is a flow or a rule, written by an agent. It is the bridge from a design page to the code that carries it out: a name, a one-line meaning, and an ordered list of anchors, each a symbol or a file.
+
+| Concept | Kind | Anchors, in order |
+|---|---|---|
+| "Checkout" | Flow | `Cart.total`, then `chargeCard`, then `saveOrder`, then `sendReceipt` |
+| "Only an admin deletes a user" | Rule | `requireAdmin`, then `deleteUser` |
+| "Sign-up" | Flow across areas | `validateEmail` in login, `createAccount` in accounts, `sendWelcome` in mail |
+
+- **Example 1.** The design says "an order is charged before it is saved". The planner asks for the concept "Checkout" and gets the four functions in that order, without searching.
+- **Example 2.** A worker changes `chargeCard`. The concept shows it is step two of "Checkout", so the reviewer knows which flow to probe.
+- **Area or concept.** An area answers "which part of the project is this code in". A concept answers "which code carries out this flow or rule, and in what order". One concept may cross several areas.
+- **Only the planner writes a concept**, through one tool, with at least one anchor. Every anchor must be in the base branch's graph. Writing a name that exists replaces that concept. Every role can read them.
+  - **Example.** A worker finds that `refundOrder` must run after `cancelShipment`. It says so in its report, and the planner writes the concept.
+- **A concept may name its design page** (trustmybot/tmb#471). The page is a doc in the repo: its path from the repo's top, with an optional `#heading`, such as `docs/design/checkout.md#order-of-steps`. The heading is matched as GitHub links to a Markdown heading.
+  - **Example.** "Checkout" names `docs/design/checkout.md#order-of-steps`. The planner reads the concept and opens the design it carries out.
+  - **Read from git.** The page and its headings are read at the base branch's commit, as the code is, never from the working folder. Writing a concept whose page or heading is not there is refused, and the refusal names which.
+  - **Edge case 1.** The page is renamed or its heading is reworded. The next index of the base branch no longer finds it, so the concept is marked broken for review, as with a lost anchor, and its status names the design page as what broke.
+  - **Edge case 2.** A concept names no page. Nothing is checked for it.
+  - **Not accepted yet:** a design document kept in the record (trustmybot/tmb#302).
+- **Every index of the base branch re-checks them.** A rebuild keeps and re-checks them too ([Substrate](#substrate)).
+- **Anchors are stable keys.** An anchor stores the path and the qualified name, not a row id.
+  - **Example.** A file is parsed again. No anchor is orphaned.
+  - **Edge case.** A function an anchor names is renamed. The anchor no longer finds it, so the concept is marked broken for review. Under H2 that is a false alarm: a rename is not drift ([Hypotheses](#hypotheses)).
+- **The re-check proves two things today: each anchor is still there, and so is the design page and its heading when the concept names one.** It does not prove that a flow's steps still run in their order, or that a rule's guard is still on the way to what it guards.
+  - **Example.** A refactor makes `saveOrder` run before `chargeCard`. All four anchors of "Checkout" are present, so the concept stays verified, and the drift is not seen.
+- **Planned: the checks H2 needs.** Each reads the edges the graph already has.
+
+| Check | What it reads | Breaks when |
+|---|---|---|
+| A flow's order | The call edges between its anchors | A step is no longer reached after the one before it |
+| A rule's guard | The callers of the guarded symbol | A caller reaches `deleteUser` and not `requireAdmin` |
+| An area's dependencies | The edges that cross from one area to another | Code in an area depends on an area the design says it must not |
+| A rename | The symbol's body and its edges, unchanged under a new name | Never: the anchor follows the symbol, and the answer says it was renamed |
+
+## Areas
+
+An area is a logical part of the project, such as login or billing, with a one-line purpose. With areas the planner can say which part a piece of code belongs to, and tests are one area.
+
+**Planned: an area holds functions, not only files** (trustmybot/tmb#308). Folders match the design only in a well-kept codebase, so an area is a group of nodes at function level. A path pattern stays as the shortcut for whole files, and one file may hold functions of several areas.
+
+- **Example.** `utils.ts` holds `formatInvoice` and `hashPassword`. The first is in billing and the second in login.
+- **The planner judges, tmb stores.** Which functions belong to an area is the planner's call, as naming the areas is. tmb decides no placement by rule: it stores what the planner places, checks it at each index and lists what is not placed yet.
+
+Until then an area is a named group of files, as below.
+
+- **Defined by path patterns**, to include and to leave out. A path rule cannot tell login from billing, so the planner names the areas and tmb stores and checks them. A function takes its file's area.
+- **Only the planner writes or removes an area.** It names them itself and asks nothing ([When the areas change](#when-the-areas-change)). Every role can list them, and so can the Human from the command line.
+- **"tests" is there from the start**, and holds every file the built-in test rule matches. The planner changes that rule on the area itself, with patterns to add and to leave out. It cannot be removed.
+- **One level of nesting.** An area may have a parent.
+- **A file can be in several areas, and has one main area**: its nested area, else the area with the most exact pattern, else the name that sorts first, and tests always comes last ([Areas: cases](#areas-cases)).
+  - **Example.** A test file inside billing has billing as its main area and is also in tests.
+
+What happens when a pattern matches no file, a file is in no area or an area breaks, and where an area shows in answers, search and the dashboard, are in [Areas: cases](#areas-cases).
+
+### When the areas change
+
+**Built (trustmybot/tmb#465). The code graph gives the signal and the planner judges. The Human is not asked.** Each index re-checks the areas, and the session start names, in one line, the files in no area, each area marked broken and each area marked for review. The same line names each concept marked broken for review (trustmybot/tmb#310), so the planner rewrites its anchors.
+
+| Scenario | The signal, from the code graph | The planner |
+|---|---|---|
+| Cold start | The first index ends and only tests exists | Names the areas from the map and writes them |
+| New code | An index leaves files in no area | Places them, or names a new area |
+| A restructure | An area is marked broken, or its size moved by more than a quarter | Redraws it |
+| A design change | None | Redraws the areas when a task's scope shows they no longer fit the design |
+
+- **Example.** A refactor moves billing into two folders. The next index marks the area broken, the session start names it in one line, and the planner redraws it.
+- **Edge case.** A project is too small to split. The planner leaves it with tests alone.
+
+## Consumers
+
+| Question | Asked by |
+|---|---|
+| What does this project look like? | The planner at the start of a session |
+| Where does X live? | Every role |
+| What calls or imports X, and which tests cover it? | The planner when it scopes a task; the worker before it changes X; the reviewer when it judges what a change may break |
+
+```mermaid
+flowchart LR
+    G[(Code graph)] --> P["Planner: the map at session start, then lookups and a draft of a task's files"]
+    G --> W["Worker: what calls X, before it changes X"]
+    G --> V["Reviewer: what a change may break"]
+    G --> H["The Human: the command line and the dashboard's Code page"]
+    G --> D["Health check: behind, older indexer, files not parsed"]
+```
+
+- **Agents read it through tmb's tools**, as calls that return an answer. The Human reads it on the dashboard's Code page and from the command line, which reads the same graph ([the reference](reference#the-record-from-the-command-line)).
+- **The planner** reads the map at cold start and asks "where does X live" directly. A scope gives it a draft of a task's files: the hits for the task's objective, plus the callers, importers and tests of the symbols it names.
+- **The reviewer starts from git's diff.** The diff says what changed, and no graph tool repeats it. The reviewer asks the graph only what the diff cannot say: what calls a changed function, and which tests cover it.
+- **The dashboard has a Code page**: folders, then files, then functions, one level at a time. It never draws every function at once.
+- **Answers stay shallow.** Search by name first, callers before callees, one step by default.
+- **Each caller and each callee is listed once, with its lines.** The caps on rows and lines are in [Answers and the Code page](#answers-and-the-code-page).
+- **Honest limits.** Agents do not always use a graph when one is offered, and a symbol lookup can cost more than a plain text search for a simple question. So the graph is used where it earns its cost: scoping a task, and finding what a change may break. Plain search stays available for everything else. An agent records every miss or wrong answer of the graph, and whether the graph earns its cost is what the outcome measures test ([Benchmark](#benchmark)).
+
+## Benchmark
+
+There are two kinds of measure, and both are kept: a graph can be right about every edge and still not help the planner.
+
+| Kind | Question | State |
+|---|---|---|
+| Outcome measures | Does the graph do what each [hypothesis](#hypotheses) says? | Built for H3, calls only, two text searches against the graph, shown and not enforced: TypeScript and JavaScript against the compiler, and Python against the calls seen at runtime. Planned: H3's uses that are no calls, H1 and H2 |
+| The graph's own scores | Is what the graph says right, against each language's own tool? | Built, per call site, and for Python's runtime recall per relation between named symbols and per file pair. Planned: per relation for the compiler's ground truth and the other languages |
+
+### Outcome measures
+
+One per hypothesis, on the benchmark's repos at fixed commits. H1 and H2 are Planned; H3 is Built for calls.
+
+| | Method | Measures |
+|---|---|---|
+| H1 | Merged pull requests of a repo are replayed. The planner gets the pull request's title and description and the graph at its parent commit, and scopes the task. A second run gets a text search and file reads, and no graph | Of the files the pull request changed, the share in the planner's scope. The share of the scope the pull request did not change. Tokens spent, with and without the graph |
+| H2 | Concepts and areas are written for a repo. One change at a time is then made to its code: a step removed, two steps of a flow swapped, a guard bypassed, a dependency added that an area rule forbids | Of the injected drifts, the share flagged. Of the controls, a rename or a moved file, the share flagged in error |
+| H3 | "What uses X" is asked for a sample of named symbols, of three arms: a whole-word text search for X's simple name, the naive baseline; a call-shaped text search, the name followed by `(` on the same line, as an agent looking for callers writes it; and the graph. The call-shaped search misses a call with type arguments (`f<T>(x)`), an optional call (`f?.(x)`), a tagged template, a JSX element, a call through an alias and a call whose `(` is on the next line. It wrongly counts declarations of and calls to other symbols of the same name, and matches in comments and strings. The sample includes names many symbols share. The answer key is the language's own tool and the calls seen at runtime | Precision and recall of each arm, at named-symbol and at file level. Of the uses the graph misses, the share it reported as unresolved. Built, shown and not enforced ([the benchmark's README](https://github.com/trustmybot/tmb/blob/dev/tests/benchmark/README.md#what-uses-x-h3)): TypeScript and JavaScript against the compiler's calls, at named-symbol level, split by how many symbols share X's name; Python against the calls seen at runtime, at named-symbol and file level, with the graph by each resolution and the share of its misses reported as unresolved. Planned: uses that are no calls, and file level and the share reported as unresolved for TypeScript and JavaScript |
+
+- **H1, example.** A pull request changes 4 files. The planner scopes 6 files, 3 of them among the 4. Recall of the scope is 3 of 4; half the scope was not needed.
+  - **Edge case.** A file the pull request adds did not exist at the parent commit. It is not counted: there was nothing to scope.
+- **H2, example.** `requireAdmin` is removed from one caller of `deleteUser`. The rule "only an admin deletes a user" must be marked broken, and the answer must name that caller.
+  - **Edge case.** `deleteUser` is renamed `removeUser` and nothing else changes. That is a control: a flag here counts against the graph.
+- **H3, example.** "What uses `Flask.route`" in a repo where `route` is also a method of two other classes. A text search for `route` returns the uses of all three. The graph must return the uses of the one.
+  - **Edge case.** A use the graph neither has nor reports as unresolved is the worst outcome, and it is counted on its own.
+  - **Known weakness of the TypeScript arm.** For TypeScript, type-based resolution asks the same compiler the answer key comes from, so the graph's score is partly agreement with its own source. Python against the calls seen at runtime is the independent test.
+- **H3 for Python judges precision too against the calls seen at runtime, only on call lines the tests ran.** Built, shown and not enforced ([the benchmark's README](https://github.com/trustmybot/tmb/blob/dev/tests/benchmark/README.md#python)). Pyright's answers would again be agreement with the graph's own source, so the key for every arm is the runtime calls. A use an arm returns is judged when the tests ran a call on its line: right when one of those calls reached X, wrong when none did. Recall is against the same calls.
+  - **Example.** The graph answers that `tests/test_orders.py:41` uses `Shop.refund`. The tests ran that line and recorded a call from it into `Shop.refund`: right. A text search also returns `till.refund(order)` at line 60, where the tests recorded a call to `Till.refund` and none to `Shop.refund`: wrong.
+  - **Edge case 1.** A use on a line no test ran is neither right nor wrong. It is left out of precision and counted on its own, since tests do not run every path.
+  - **Edge case 2.** A line with several calls, `retry(3)(send)`. The use is right when any call the tests ran on that line reached X.
+  - **Edge case 3.** A call Python makes with no call written on the line, such as a property's getter. It counts as a call on that line, so a use it confirms is right. A bare decorator, `@audited`, is not judged so: it is a use and not a call ([What a call site is](#the-three-states-of-a-call-site)), and this measure is of calls. Its line is in no symbol's answer key, and an arm's answer on it is neither right nor wrong: it is counted on its own, as a use that is no call. `@audited()` is a written call of `audited` and stays a use of it; applying what that call returns is a use of nothing.
+  - **Edge case 4.** A call to a decorated symbol. `@audited` above `def refund` makes `refund` the wrapper `audited` returns, so the tests see `refund(order)` start the wrapper, which then calls the real `refund`. The use on that line is of `refund`, not of `audited`: when the wrapper is nested in the decorator `refund` is written under, the runtime records the wrapper calling `refund`, and `refund` is written as called on the line, the line reached `refund`, in the answer key and in the verdict alike. The wrapper's call then counts for `refund` alone, and never for `audited`. The runtime keeps no call stack, so this is an approximation; when the wrapper forwarded to two symbols of that name, the line is judged for neither, and still counts for no `audited`.
+  - **Edge case 5.** A construction of a subclass that inherits `__init__`. `Savings(owner)`, where `Savings` extends `Account` and defines no `__init__`, runs `Account.__init__`. It is one relation, to `Savings`, the class constructed, as the graph resolves it; not to `Account`.
+- **H4 to H9 have no measure designed yet.** Planned ([Planned](#planned)). Each will be an outcome too: regressions that passed review, tests run per task, collisions between tasks, duplicates built, schema changes scoped, and what a new session rereads.
+- **The worker's reading is not measured on its own.** H1's scope measure covers it: the scope is what the worker reads.
+- **What agents record in use is shown beside these.** Every miss or wrong answer an agent reports is kept ([Schema](#schema)). It is a count from real work, not a score.
+
+### The graph's own scores
+
+The graph is measured against each language's own tool, on tmb's own repo and on public repos at fixed commits. The measures are precision and recall, each reported on its own; there is no combined score such as F1 or F2. This is how call-graph research reports its tools ([References](#references)). The scores are kept in a file in the repo. Planned ([Planned](#planned)): a runner fails when a score falls; today precision runs on every pull request, and the other scores only when the benchmark is run by hand.
+
+| Measure | Target | How it is held |
+|---|---|---|
+| Precision and recall of nodes | 100% of each node label: files, types and functions | A test per node label: the language's ground truth lists every file, type and function, and the graph must match each list one to one. What counts as a file and a type is [Node labels](#node-labels) and its cases. A node of another language found inside a string, such as SQL in a TypeScript string, is not counted: the ground truth does not read it. Planned: files and types; functions are scored today |
+| Recall of edges | No fixed target: the score may not fall | Scored per edge type, per resolution and per language when the benchmark is run, against the compiler's ground truth and, for Python, the calls seen when the repo's tests run (shown, not yet enforced). Planned ([Planned](#planned)): a runner that fails a fall; today it is checked by hand |
+| Precision of edges | Must edges: 100%, and never below the floor of 95%. May edges: no target yet | Scored per edge type. Must edges and may edges are scored apart ([Benchmark detail](#benchmark-detail)). A test on every pull request, in the same file or across files. TypeScript and JavaScript are checked on tmb's own repo and a pinned public repo; Python on a small repo kept in the tests. The test holds must edges at 100% |
+| Resolved, external and unresolved call sites | The three counts add up to every call site | A test: in every function, the three counts add up to the call sites the compiler finds, and no call site counted as external is one the compiler declares in the repo |
+
+- **Recall of edges has no 100% target.** No static analysis reaches it on a dynamic language: PyCG, a published Python call-graph tool, reports about 70% ([References](#references)). The hypotheses need the relations between named symbols and an honest count of what is unresolved, not every call site.
+- **An edge is scored as a relation, not as a call site.** Built for Python's runtime recall ([the benchmark README](https://github.com/trustmybot/tmb/blob/dev/tests/benchmark/README.md#runtime-edge-recall)); Planned ([Planned](#planned)) for the compiler's ground truth and the other languages. The planner asks what depends on X, and one caller is one answer however often it calls. Each score is rolled up twice from the call sites, with no new run:
+  - **Named-symbol level.** One relation per pair of caller and callee. A call inside an unnamed function, or inside a function nested in another, counts for the named symbol that holds it; a call to a nested function counts for the symbol that holds that function.
+  - **File-pair level.** One relation per pair of files.
+  - **Example.** `checkout` calls `Cart.total` at three lines, and a callback inside `checkout` calls it once more. That is four call sites, one relation between named symbols, and one file pair, `checkout.ts` to `cart.ts`.
+  - **Edge case 1.** The graph has one of the four call sites. The relation is found: the planner learns that `checkout` depends on `Cart.total`.
+  - **Edge case 2.** The per-call-site scores stay, as the detail that says why a relation was missed.
+  - **Edge case 3.** A construction is one relation. `Cart()` runs the class and its `__init__`; both count as the relation to `Cart`, as a construction resolves to the class.
+  - **Why.** Per call site, a test file that calls one helper 200 times weighs 200 times as much as a relation between two parts of the design.
+- **Only calls are scored today.** A use that is no call, such as a parent class or a function passed as a value, is part of "what uses X" and joins the scores with those edges (trustmybot/tmb#148).
+- **Recall comes before precision, above the floor.** A change that raises recall passes while the precision of must edges stays at or above its floor and every edge it adds without proof is a may edge.
+  - **Example.** A change adds 100 may edges, and the tests take 50 of them. Recall rises, the precision of must edges does not move, and the share of may edges confirmed is printed as 50%. It passes.
+  - **Edge case 1.** A change adds one false positive that is a must edge. It fails, whatever it does to recall: a must edge is proven, so a wrong one is a bug.
+  - **Edge case 2.** A fix removes edges that were right by luck and not by proof. Recall falls, and the fall is accepted: the new score is recorded with the issue that removed them.
+- **Each edge type is scored.** Calls and imports each get their own precision and recall, so a miss in one cannot hide behind the other. Planned ([Planned](#planned)): imports; calls are scored today.
+- **Files, types and functions are each scored.** They are the skeleton every edge hangs on: a type the graph misses hides all its methods' edges, and one score for all three would let a miss in one node label hide behind the others.
+  - **Example.** TypeScript on tmb: the ground truth lists 5,484 functions and the graph has all 5,484, so recall of functions is 5,484 of 5,484. Files and types get the same one-to-one test (Planned).
+- **Example.** A file has 10 call sites: 6 resolved, 3 to an external package, 1 unresolved. Recall is 6 of 7: 6 true positives, 1 false negative. The three counts, 6, 3 and 1, add up to all 10.
+
+The repos and each language's ground truth, how the scores are kept and when an edge is a true positive are in [Benchmark detail](#benchmark-detail).
+
+## Details
+
+Everything above is the high level: the rules of the graph. From here down is the detail: the per-language cases, the edge cases, the benchmark detail, the schema tables and what is Planned. Each section names the rule it belongs to.
+
+### What is not read, and a file's language
+
+The cases of [Every function](#every-function). What happens to each file at the indexed commit:
+
+```mermaid
+flowchart TD
+    A[A file at the indexed commit] --> B{Left out by rule?}
+    B -- yes --> L["Not in the graph; counted by rule"]
+    B -- no --> C{Language tmb has a module for?}
+    C -- no --> U["Not read; counted by language"]
+    C -- yes --> D{Minified or too large?}
+    D -- yes --> M["Kept as a file, not parsed"]
+    D -- no --> E{Parses?}
+    E -- no --> N["Kept as a file marked not parsed; counted"]
+    E -- yes --> F["Every function a node, unnamed ones included"]
+```
+
+| What is not read | Rule |
+|---|---|
+| Left out by rule | Folders named `dist`, `node_modules` or `vendor`, as on Linguist's list of vendored paths; source maps; files named as minified; lockfiles |
+| Read all the same | A folder named `build`: the graph is built from git, so build output that git ignores is never in it |
+| Unread languages | Named from a copy of Linguist's programming languages, plus Vue and Svelte. Where languages share a file ending and Linguist's rules settle nothing, the file is named as one of them |
+| Not counted | Prose, data, settings and images; code in a file ending tmb does not know |
+
+**A file's language comes from Linguist's data**. tmb carries a copy of Linguist's language list and its rules for shared file endings, taken from a Linguist release. It asks in Linguist's own order: the file's name, its first line naming an interpreter, its ending, then the rules for a shared ending.
+
+- **Example 1.** `Makefile` is Makefile by its name. `api.proto` is Protocol Buffer by its ending.
+- **Example 2.** `run` has no ending and starts with `#!/usr/bin/env python3`. It is Python.
+- **Example 3.** `legacy.pl` could be Perl or Prolog. It holds `use strict;`, which Linguist's rule reads as Perl.
+- **Edge case 1.** The rules settle nothing and the file's ending is one a language module names as its own. That module reads it: `mod.rs` is Rust. Each module names its endings, and an ending belongs to one module, so a file the graph reads is never dropped for want of an answer. A `.h` file belongs to C, the language Linguist's own rule ends on: Linguist names a header with `class` or `namespace` C++, and one it leaves undecided is read as C.
+- **Edge case 2.** The rules settle nothing and no module names the ending as its own. The file's language is named as "one of" the candidates. It is never guessed: an `.inc` file could be C++, PHP or Pascal, and is not parsed as C++ because C++ is on the list.
+- **Edge case 3.** An empty file has no first line and nothing for a rule to match. Its name and ending decide: an empty `__init__.py` is Python.
+- **Edge case 4.** A rule names another language for a file tmb would read: a `.ts` file that holds `<TS` is XML to Linguist. Linguist's answer stands, as it does on GitHub.
+- **The repo's `.gitattributes` wins.** A `linguist-language` line there sets the language, the same line that fixes it on GitHub. It is the way out of edge case 4.
+- **Each file also stores its language's type**, as Linguist names it: programming, data, markup or prose (trustmybot/tmb#389). A file with no language has no type. The file's row keeps Linguist's name for its language in `language` and the type in `language_type`; `lang` names the module that reads it.
+- **An index shows the files per language** (trustmybot/tmb#389). Every file the graph keeps is counted, read or not, most files first, ties by name. Files with no language are counted together, last, as "no language". The dashboard's Code page shows the same counts at its top folder, one bar per language for its share of the files; they are the whole repo's, so a folder below the top does not show them.
+  - **Example.** `tmb index` prints "TypeScript 412, Markdown 96, JSON 31, YAML 12, no language 4".
+  - **Edge case 1.** A `.vue` file is counted as Vue, and also under the languages not read: the two counts answer different questions.
+  - **Edge case 2.** A file Linguist's rules leave as one of several languages, such as an `.inc` file, has no language and no type, and is counted under no language.
+- **A dialect keeps its module.** Linguist names a `.sql` file SQL, PLpgSQL, TSQL, PLSQL or SQLPL. The SQL module reads it under any of the five names.
+- **What is left out by rule does not change.** Linguist's longer list of vendored paths is not applied: it would drop files the graph reads now.
+- **Checked against Linguist's own samples.** tmb's copy of the rules must name no sample a language other than Linguist's. Where a rule cannot run in tmb, it gives no answer, never a different one.
+
+### Node labels: cases
+
+The cases of [Node labels](#node-labels). How two languages write each node label:
+
+| Node label | TypeScript | Python |
+|---|---|---|
+| Type | `class Cart {}`, `interface Item {}` | `class Cart:` |
+| Function | `function total() {}` | `def total():` at the top of a file |
+| Method | `total() {}` in a class; `static round() {}` | `def total(self):`; `@staticmethod`, `@classmethod` |
+| Constructor | `constructor(owner) {}` | `def __init__(self, owner):` |
+| Accessor | `get items() {}`, `set items(v) {}` | `@property`, `@items.setter` |
+| Unnamed function | `x => x.price` | `lambda x: x.price` |
+| Field | `items = []` in a class | `tax_rate = 0.08` in a class; `self.owner = owner` in a method |
+| Global variable | `const MAX = 10` | `MAX = 10` |
+
+- **A class is a type that objects are made from.** Where a resolution rule speaks of a class, it means such a type, as the language's own definition has it: a class in TypeScript and Python; a class, an enum or a record in Java; a class, a struct or a union in C++. It is not a node label of its own.
+- **A symbol's lines start at its first decorator** and end at its last line, in every language, so a decorated symbol is one node and matches the ground truth's.
+  - **A symbol's lines are its whole declaration.** A function written as the value of a field or of a global variable is one callable node, and it starts where that declaration starts: its first decorator, else its first modifier or its name.
+  - **Example.** `@bind() onChange = () => {}` starts at `@bind()`. A field whose type is written over three lines before the `=` starts at the field's name, not at the arrow.
+  - **Example 2.** Go's file-level `var f = func() {}`, one name bound to one function, is the function `f`. So is a C++ file-level `auto f = [] {}`.
+  - **Edge case 1.** The ground truth lists the function alone, starting at its arrow. The benchmark pairs the two when the ground truth's function is the declaration's value. It does not move the node's start.
+- **The language's scope rule decides what is a global variable.** A name the whole file can see is a node, wherever it is written.
+  - **Example 1.** TypeScript: `for (const x of xs)` at file level hides `x` from the rest of the file, so `x` is a local.
+  - **Example 2.** TypeScript: `var x` inside a file-level block is seen by the whole file, so `x` is a node. Python: a file-level `for x in xs` binds a module name, so `x` is a node.
+  - **Edge case 2.** A TypeScript `namespace` holds members, so it is a type, and a variable in it is a field (trustmybot/tmb#312). A Rust `mod` written inside a file is the same: a type node that holds its functions.
+- **A member is always inside its type.**
+  - **Example 1.** A class `Cart` with a method `total` gives two nodes in either language: the type `Cart` and the method `Cart.total`.
+  - **Example 2.** Python's `@property def items(self)` is read as `cart.items`, with no call marks. It is an accessor, so it is a method node. The data behind it, `self._items`, is the field.
+  - **Example 3.** Planned (trustmybot/tmb#312): `Cart.items` as a field node, so "who reads or writes `Cart.items`" has an answer.
+  - **Edge case 1.** A field whose value is a function, `onChange = () => {}`. It is called like a method, so it is a callable node.
+  - **Edge case 2.** A Python field has no declaration: `self.owner = owner` in any method creates it. The field's node is that name on the class, and each assignment is a write edge.
+  - **A Go field is a name in a named struct type's field declaration.** It is held by the type and named through it.
+    - **Example.** `type Cart struct { Items []Item; a, b int }` gives `Cart.Items`, `Cart.a` and `Cart.b`. `a` and `b` share the lines of their declaration.
+    - **Edge case 1.** An embedded field is named by its type's name without the package or the `*`: `io.Reader` in `Cart` is `Cart.Reader`, and `*Owner` is `Cart.Owner`.
+    - **Edge case 2.** `_` declares nothing, so `_ int` is no node.
+    - **Edge case 3.** A struct type with no name, as in `Pos struct{ X, Y int }` inside `Cart`. `Cart.Pos` is a field; `X` and `Y` are no nodes, since no type node can hold them.
+    - **Edge case 4.** A field of function type, `OnChange func()`. A struct type gives a field no value, so it stays a field and is no callable node.
+    - **Edge case 5.** An interface has no fields. Its methods are method nodes, and an interface it embeds is no member.
+  - **A C or C++ field is a name a data member declaration declares** in a class, a struct or a union. It is held by the type and named through it. A member function is a method, never a field.
+    - **Example.** `struct Cart { int count, limit; };` gives `Cart.count` and `Cart.limit`.
+    - **Edge case 1.** A static data member, `static int total;`, is a field. Its definition outside the class, `int Cart::total = 0;`, is no second node.
+    - **Edge case 2.** A bit-field, `unsigned paid : 1;`, is a field. One with no name, `int : 4;`, is no node.
+    - **Edge case 3.** A member that is a struct or a union with no name and no declarator, `union { int id; float key; };` in `Cart`. Its members are members of the type around it, as C and C++ define them, so `Cart.id` and `Cart.key` are fields. With a declarator, `struct { int x; } pos;`, `Cart.pos` is the field and `x` is no node, since no type node can hold it.
+    - **Edge case 4.** A member of function-pointer or callable type, `void (*on_change)();` or `std::function<void()> on_change;`. It stays a field and is no callable node, with or without an initial value. A lambda in its initial value is an unnamed function.
+    - **Edge case 5.** A variable of a named C++ namespace, `namespace shop { int open; }`. A namespace is a type node, so `shop.open` is a field. An `extern` declaration with no initial value is no node. A variable at file level, or in an unnamed namespace at file level, stays a global variable. A lambda in a namespace variable's initial value is an unnamed function, as for a member.
+    - **Edge case 6.** No field: an enumerator, a type or an alias declared in the class (`typedef`, `using`), a friend and a using-declaration.
+    - **Edge case 7.** A type declared inside a function, `int f() { struct node { int v; } n; }`, is a node, but it has no field nodes: inside a function every name but a function's or a type's is a local.
+  - **Edge case 3.** A method written outside its type's body, as Go's `func (c Cart) Total()` or a C++ `Cart::total` in another file. It is still named through its type, `Cart.Total`. It is held by the type when the same file declares the type, else by its file.
+  - **Edge case 4.** A method listed in a type that has no name, as Go's `func f(x interface{ M() })`. No type node can hold it, so it is no node.
+- **A C or C++ conditional is read as the compiler reads it: one group.** Name-based resolution runs no preprocessor and does not know which group is live. Where an `#if` cuts a construct in two, it reads its first group and skips the others, so the function around it is still a node.
+  - **Example.** A function's signature is written twice, under `#ifdef _WIN32` and `#else`, with one body after. The first signature and the body make one node.
+  - **Edge case 1.** A function defined inside a group gets edges only from calls in the same group.
+  - **Edge case 2.** A `#define` in a skipped group still blocks an edge to that name: the name may be a macro there.
+
+### How a name is looked up
+
+The cases of [Edges on proof](#edges-on-proof).
+
+- **The type of the thing a method is called on is read from that thing's own declaration.** Name-based resolution finds the declaration by looking the name up in its own scope. Only a class name written as its type, with or without type arguments, or a `new` of that class, is proof.
+  - **Example 1.** `const cart: Cart = load()` then `cart.total()`: edge to `Cart.total`. `ctx: Context<Env>` then `ctx.text()`: edge to `Context.text`.
+  - **Example 2.** `(c) => c.text()`, where the type of `c` comes from the call the function is passed to. No type is written, so there is no edge. Type-based resolution resolves it.
+  - **Edge case.** Another function in the file declares `c: Context`. That proves nothing about this `c`.
+- **A name is looked up the way the language looks it up**, in TypeScript, JavaScript and Python. The first place that has the name decides. If what is found there is a function or a global variable of the repo, the call resolves to it, whatever the name holds. If it is anything else, there is no edge, and the lookup does not go on to another function of the same name. A call on the object itself looks only in its class and the class's parents.
+  - A name imported inside a Python function holds only in that function. A name imported under a new name is looked up in the file that import names.
+  - Left unresolved by name-based resolution, and resolved by type-based resolution: a call on the parent, the object itself inside a class written as an expression, and a Python class with several parents unless exactly one of them has the method.
+- **Imports through a path alias or a package name resolve to their files**. A TypeScript or JavaScript import that is not a relative path is resolved the way the TypeScript compiler does it: through the nearest project settings file above the importing file, read at the indexed commit. An import of a package that lives in the same repo resolves to that package's entry file. Two packages of the same name are not resolved.
+  - **Example.** `import { total } from "@app/cart"` and `import { total } from "../cart"` reach the same file, so both resolve to the one `total` symbol. An alias adds a name, never a second symbol.
+- **A name that reaches a file through a re-export resolves to where it is declared**. A re-export is proof. The import's edge to the re-exporting file stays.
+
+| Re-exports | Followed | Not followed |
+|---|---|---|
+| TypeScript and JavaScript | By name, with or without a new name; an import followed by an export; a star, which never gives the default export; a star under a name | CommonJS; a re-export of a default export |
+| Python | A top-level `from .a import f`, with or without a new name; `from .a import *`, which follows `__all__` when it is a plain list of names and otherwise the public top-level names | An import under `if` or `try`; an `__all__` built by code; `import pkg` followed by `pkg.f()`, which is not a re-export |
+| Ties | A name the file declares or exports by name wins over a star | A name two stars bring from different declarations stays unresolved |
+
+- **An import that names a folder of files makes no import edge.** Import edges run from file to file. The calls into that folder's files carry the dependency.
+  - **Example.** Go's `import "shop/cart"` names a package, which is every file in the folder `cart`. `cart.Total()` resolves to the function; the import line resolves to nothing.
+
+### Who owns a call
+
+The cases of [The three states of a call site](#the-three-states-of-a-call-site).
+
+- **Who owns a call.** The nearest callable around it. A call in a field's initial value belongs to the type. A call in a global variable's value, `const x = make()`, belongs to that variable; when one value binds several names, `const { a, b } = make()`, it belongs to the file. A decorator's call belongs to what encloses the decorated thing, since it runs when that thing is defined and not when it is called: the type for anything inside a type (a method, an accessor, a field, or a parameter of one), the file for a top-level function or type. A call in a parameter's default value follows when the language runs it: with the definition in Python, `def build(self, x=make())`, so it belongs to what encloses the function, as a decorator's call does; on each call in TypeScript and JavaScript, so it belongs to the function. A call in an unnamed function is answered under the nearest named one.
+
+### Type-based resolution: from the tool's answer to an edge
+
+The cases of [Name-based and type-based resolution](#name-based-and-type-based-resolution).
+
+```mermaid
+flowchart LR
+    C["A repo at a commit"] --> N["Nodes: the built-in parser, the same for both resolutions"]
+    N --> A["Name-based resolution"]
+    N --> B["Type-based resolution: the language's own tool"]
+    A --> G["One graph, one schema, the same lookups"]
+    B --> G
+    G --> S["Benchmark: one report, a score per resolution"]
+```
+
+- **Type-based resolution also gives the call states.** A call is resolved only when the tool's declaration is a node of the graph, external when the declaration is outside the repo, and unresolved otherwise.
+- **Type-based resolution makes the call edges.** Another use of a name, such as a value passed on or a parent class, keeps its name-based edge and records name-based resolution. Type-based resolution's answer for those comes with what depends on a symbol beyond calls (trustmybot/tmb#148).
+- **The tool's declaration is matched to a node by place.** Same file, same name, overlapping lines. When two nodes fit, the one that starts on the same line wins. A declaration that fits no node leaves the call unresolved.
+  - **Example.** The compiler says `c.total()` is declared at lines 40 to 52 of `cart.ts`. The node `Cart.total` covers those lines, so the call resolves to it.
+- **A call that can go to more than one declaration gets an edge to each one that is a node.** It is resolved when at least one is. This holds only where the language's rule proves each one, such as a union, an intersection, an overload or a merged declaration; several declarations that merely share the name stay unresolved.
+  - **Example.** `element?.toString()`, where `element` is either a class of the repo or a built-in. The call resolves to the repo's `toString`.
+  - **Example 2.** A call to a merged declaration gets an edge to the declaration that runs. When none runs, it gets an edge to each declaration. An interface `Store` declared twice in one file, each declaration listing `get` with no body, is one interface: `s.get("a")` gets edges to both `Store.get` nodes. Name-based resolution takes the two declarations for two types of one name and leaves the call unresolved.
+- **A call is identified by its position in the file**, so two calls of one name on one line each get their own answer. The position is where the name it calls is written, else where the call starts.
+  - **Example.** In `await get<string>(key)` and `a && b!.f()` the position is where `get` and `f` are written, which every parser agrees on.
+- **Every edge has a position, a use that is no call too.** The position is where the used name is written, in every language.
+  - **Example 1.** In `items.map(format)` the edge to `format` is at the word `format`.
+  - **Example 2.** In `class B extends A` the edge to `A` is at `A`; in `<Card />` it is at `Card`.
+  - **Edge case 1.** In a shell script, `deploy --dry-run` has an edge to the function `deploy` at the word `deploy`.
+- **Type-based resolution reads the working tree and the installed packages.** The packages installed on disk, in the working tree or in the environment type-based resolution found ([Type-based resolution per language](#type-based-resolution-per-language)), are how it knows a call is external. Without them a package call is unresolved. It is never guessed to be external.
+- **Type-based resolution follows the project's own configs.** A file is resolved under the config that owns it.
+  - **Example.** A repo has a root config and one in `benchmarks/`. A file in `benchmarks/` is resolved by that folder's config, with whatever it extends.
+  - **Edge case 2.** A file under no config gets the compiler's own defaults. tmb picks none of its own.
+  - **The benchmark's ground truth reads the same configs**, so the ground truth is the compiler as the project sets it up.
+- **A type-based graph is stale when the tool or the installed packages change.** The snapshot records the tool's version, as the tool reports it, and the installed packages it read. A read that finds either changed rebuilds the layer, and the answer's freshness says so. A layer built by name-based resolution rests on neither.
+  - **Example.** `npm install` moves a package to a new version. The next read rebuilds the snapshot's TypeScript part.
+  - **Edge case 3.** The tool could not run when the snapshot was built. That is recorded too, so the snapshot is rebuilt once the tool can run.
+- **tmb installs nothing while it builds a graph.** It never installs a project's dependencies, and it installs a tool only when asked ([where a language's tool comes from](#where-a-languages-tool-comes-from)), and an index is used only for the commit it was made at.
+  - **Example 1.** `const c = makeCart(); c.total()`. Name-based resolution has no written type for `c`, so no edge. Type-based resolution asks the compiler, which knows `makeCart` returns a `Cart`, and resolves the call to `Cart.total`.
+  - **Example 2.** A Python repo with no virtual environment, on a machine with `python` on the PATH. Type-based resolution resolves the calls inside the repo. A call into a package that Python does not have installed is unresolved.
+  - **Edge case 4.** A call decided only at run time, such as a method picked by a string. Neither resolution resolves it. It is counted as unresolved.
+
+### Type-based resolution per language
+
+The per-language cases of [Name-based and type-based resolution](#name-based-and-type-based-resolution).
+
+- **Type-based resolution per language.** Each tool was chosen by its own A/B test.
+
+| Language | Tool | Whose copy | Needs from the user |
+|---|---|---|---|
+| TypeScript, JavaScript | The TypeScript compiler | tmb's pinned copy, installed on ask | Nothing |
+| Python | pyright | tmb's pinned copy, installed on ask | A Python environment |
+| Go | go/types, Go's own type checker | tmb carries a small helper | The `go` command |
+| Java | javac | The user's JDK, with a small adapter tmb carries | A JDK |
+| Rust | rust-analyzer | The user's | rust-analyzer and the Rust toolchain |
+| C, C++ | clangd | The user's | clangd and the project's compile database |
+
+- **A tool tmb cannot carry is the user's own copy.** A tool that is a large program per platform, or needs a runtime, is used from the user's machine. Without it, name-based resolution builds the graph and the answer says so, until the user asks tmb to install it ([where a language's tool comes from](#where-a-languages-tool-comes-from)).
+  - **Example.** A Rust repo on a machine with no rust-analyzer. The graph is built by name-based resolution, and the freshness line names the missing tool.
+  - **Edge case 1.** C and C++ without the project's compile database. The tool guesses and gives wrong edges, so type-based resolution does not run. The database is found where clangd looks for it. A database that cannot be read, or that names a file not on disk, counts as none.
+  - **Edge case 2.** The database names some files and not others, such as the files for another platform. The tool answers for the files it names and for the headers they include. A call in any other file is unresolved.
+- **Type-based resolution runs no code of the repo and downloads nothing.** It runs the language's tool and nothing the repo ships: no build script, macro program, annotation processor or build tool. What the tool cannot know without them is unresolved.
+  - **Example.** A Go repo whose modules are not on disk. The calls inside the repo are resolved; a call into a missing module is unresolved.
+- **An answer given on an error is no answer.** When the tool reports an error at a call, such as an argument whose type is missing, the call is unresolved, even if the tool names a target.
+- **The tool's answer stands.** tmb neither adds to it nor corrects it. An edge the tool proves is made, whatever the proof rests on, and a call the tool does not answer is unresolved. A dynamic language is the one exception, through its complementary modules ([Complementary modules for dynamic languages](#complementary-modules-for-dynamic-languages)).
+  - **Example 1.** `cli: Group` is later given a subclass of `Group`. The tool answers with the declared type, so `cli.add()` resolves to `Group.add`. A call through a base class resolves to the base's method the same way.
+  - **Example 2.** A call under `if TYPE_CHECKING:` is a call like any other. A call in code the tool finds unreachable gets no answer from it, so it is unresolved.
+  - **Edge case 1.** The tool answers for a different call than the one asked, such as the enclosing call when the called thing is a subscript or another call's result. That is no answer for this call, so it is unresolved.
+- **A construction resolves to the class.** `Cart()` and `new Cart()` resolve to `Cart`, not to its `__init__`, `__new__` or constructor. An enum variant or a conversion written like a call, such as Go's `Celsius(x)`, resolves to its type the same way. So does a C++ placement `new (mem) Node(key)`, which resolves to `Node`, and a Java anonymous class `new Cart() { … }`, which resolves to `Cart`.
+- **A function with a declaration and a definition is one node: the definition.** A call resolves to the definition, the code that runs. A method that has only a declaration, such as an interface's, a trait's or a pure virtual one, is a node, and a call through the interface resolves to it.
+  - **Example.** TypeScript: `interface Store { get(key: string): string }` gives the node `Store.get`, and `store.get(k)` on a `Store` resolves to it.
+  - **Edge case 1.** A named type that lists its methods holds them, whatever keyword declares it: `type Store = { get(): string }` gives `Store.get` too.
+  - **Edge case 2.** A class and an interface of one name both list `get`. The class's `get` is the definition, so it is the one node.
+  - **Edge case 3.** A function with only a declaration, `declare function f()`, is no node. The code that runs is elsewhere, and nothing in the file proves where.
+- **Inside a macro, the tool says what is a call.** The parser cannot see into a macro's input. A name there that is followed by a group in parentheses has the shape of a call. Type-based resolution asks the tool about each such name: it is a call when the tool answers a function or a method, and it is dropped otherwise.
+  - **Example 1.** `println!("{}", total(cart))`. The tool answers that `total` is a function, so the call resolves to it.
+  - **Example 2.** `assert_eq!(parse(x), Some(Item(1)))`. `parse` is a call. `Some` and `Item` are a variant and a tuple struct to the tool, so they are dropped.
+  - **Edge case 1.** Name-based resolution has no tool to ask. It keeps each such name as an unresolved call, and makes no edge from it. `Item(1)` is then one more unresolved call: name-based resolution cannot tell it from a call.
+  - **Edge case 2.** A word the parser treats as a keyword and the language does not, such as `default` in Rust, is a name: `default()` in a macro's input is a call. The language's own keyword list decides.
+  - **Edge case 3.** C and C++: the parser already reads a macro's arguments as code, so calls there are found without this rule.
+- **Overload stubs are one function.** The stubs are no nodes; the one definition that runs is the node, in either resolution. Stubs with no definition after them, as in a Python `Protocol`, are one node together: a method with only a declaration. A call that the tool resolves to a function's `@overload` stubs resolves to the function itself.
+- **A Python stub file is no node; a declaration in it resolves to its source.** A stub (`.pyi`, PEP 484 and PEP 561) declares types for the type checker and never runs, so it has no node, not even a file node; pyright reads it. Type-based resolution takes pyright's own "go to definition" answer: a declaration in a stub gives way to its source when the repo or its environment has one, and stays unresolved when there is none.
+  - **Example 1.** `pkg/mod.py` and `pkg/mod.pyi` both declare `f`. A call of `f` resolves to `pkg/mod.py:f`. A value typed by a class the stub declares is that class's source, for its may edges too.
+  - **Example 2.** `typings/pkg/__init__.pyi` in the repo, with `pkg` installed in the repo's environment. A call into `pkg` is external.
+  - **Edge case.** `pkg/native.pyi` with no `.py`, as for a compiled extension. A call into it is unresolved: nothing in the repo or its environment runs it.
+- **Type-based resolution for Python uses the developer's own Python.** A developer who works on Python code has a Python environment, so pyright runs with it, together with the project config, which may name a `src` layout. tmb never stands in for a missing Python. With none found, type-based resolution for Python does not run: the name-based edges stand, and the answer's freshness says "no Python environment found".
+  - **Which environment.** The one the project's config names, else the one folder at the top of the repo that holds `pyvenv.cfg`, else `python` on the PATH. The config's choice is read the way the tool reads it, also when it names a folder outside the repo.
+  - **Edge case 1.** The config names a folder that is not there, or two or more folders hold `pyvenv.cfg` and no config names one. That is no environment, and `python` on the PATH is not tried: the project chose an environment, or holds several, and a guess could read the wrong packages. Freshness says which.
+  - **Edge case 2.** The interpreter is started only to ask where its packages are, as pyright itself does. A repo's own virtual environment counts as the developer's Python.
+  - **Edge case 3.** A snapshot built with no Python environment is rebuilt once one is found, and when the environment found changes.
+  - **Example.** A laptop with no Python at all opens a Python repo. The graph is built by name-based resolution, and freshness says "no Python environment found".
+- **Type-based resolution for Go reads the packages already on the machine.** Go's module cache is its installed packages. The helper runs the user's `go` with downloads off and with the user's own Go settings.
+  - **Example.** A call into a module in the cache is external. A call into a module that is not there is unresolved.
+  - **Edge case 1.** A file that needs a C compiler to be read (cgo) is left out of the tool's run. Its functions are nodes, and its calls are unresolved.
+  - **Edge case 2.** A module replaced by a folder outside the repo. Its calls are unresolved.
+- **Type-based resolution for Java reads the sources and the JDK, and no build file.** Reading a Maven or Gradle file for its class path means running the build tool, which runs the repo's code. A call that needs a library's types is unresolved.
+  - **Example.** A test calls `assertEquals(a, cart.total())`. JUnit is not on the class path, so javac reports an error at the call and it is unresolved. A call between the repo's own classes is resolved.
+  - **Edge case 1.** A repo with several modules is read as one set of sources.
+  - **Edge case 2.** A method reference, `Cart::total`, is a use and no call. A constructor is named as Java names it, `Cart.Cart`.
+- **Type-based resolution for Rust reads the Cargo workspaces the repo declares.** A file in no workspace is not loaded, and its calls are unresolved. No build script and no macro program is run.
+  - **Edge case 2.** `Self(x)` in a tuple struct's own code. The tool gives no answer for it, so it is unresolved.
+
+### Complementary modules for dynamic languages
+
+In a dynamic language, the program decides at run time what the source does not state, so a type checker cannot see it. A test framework passes a function its arguments by name. The calls that depend on it stay unresolved. A complementary module closes one such gap, on top of the language's tool. It is the one exception to [the tool's answer stands](#type-based-resolution-per-language).
+
+- **A module tells the tool a type it cannot infer, on a documented rule of the language or of a framework.** It never guesses, and like every rule it names no repo ([Name-based and type-based resolution](#name-based-and-type-based-resolution)).
+  - **Example.** pytest passes `def test_index(app)` the fixture named `app`, which returns an `App`. The fixture module tells pyright that `app` is an `App`, and pyright resolves `app.route()` to `App.route`.
+  - **Edge case.** The tool types a fixture's value as a class outside the repo, or as no single class. The module tells the tool nothing, and the call keeps the tool's own answer.
+- **A module supplies what the run time decides, never what the tool could infer.** It closes a gap only where the program or a framework decides, by a documented rule, something no type checker models: such as a framework passing arguments by name. Every type a module uses is the tool's own answer about another expression, so the module never re-implements the tool's inference. A gap the tool could close from the code alone is the tool's, and stays unresolved.
+  - **Example.** A fixture `def app(): return App()` gives pyright's own answer, `App`, at `App()`. The fixture module only carries that answer to the parameter `app` pytest fills by name; it never works out a type itself.
+  - **Edge case.** `def total(cart): return cart.sum()` has an unannotated parameter. No framework fills `cart`, so no documented rule says its type, and no module types it: `cart.sum()` stays unresolved.
+- **Out of scope for every module:**
+  - edges into a function nested in another, such as the wrapper a decorator returns: below the graph's depth ([Granularity](#granularity));
+  - the types of unannotated parameters in general, and inferred return types: pyright's to infer, or no one's;
+  - dynamic dispatch, a call whose callee only the run time picks: that is may edges ([Edges on proof](#edges-on-proof)), not a module;
+  - fixtures from plugins and pytest's built-ins, such as `tmp_path`: their code is outside the repo;
+  - code that runs at import, metaclasses and classes built by a call such as `type(...)`: following them means running or simulating the program.
+- **Only a dynamic language has modules.** In a statically typed language the compiler's answer is the program's own, and the tool's answer stands with no exception.
+- **A module runs no code of the repo and changes no file.** It reads the syntax tree and asks the tool; any text it gives the tool lives in the tool's memory only.
+- **The modules, by language:**
+  - **Python, on pyright.**
+    - **Fixture module.** Problem: pytest fills a test's parameters, and a fixture's, with fixtures by name, so no type checker knows a parameter's type and every call on it is unresolved. It finds the fixture pytest gives each such parameter, asks the tool the type of that fixture's value, and tells the tool that type on the parameter. Its rules, the lookup's order among them, are in [the Python module's README](https://github.com/trustmybot/tmb/blob/dev/src/engine/graph/languages/python/README.md#the-fixture-module).
+
+### Finding and installing a tool: cases
+
+The cases of [Where a language's tool comes from](#where-a-languages-tool-comes-from).
+
+- **The user's copy comes first.** A copy on the machine at or above the lowest version tmb supports is used as it is. tmb installs no second one.
+  - **Example 1.** A Rust developer has rust-analyzer from rustup. tmb uses it.
+  - **Example 2.** A machine has no clangd. tmb installs its pinned clangd into its tools folder, once, for every project on the machine.
+  - **Edge case 1.** The user's copy is older than tmb supports. tmb uses its own copy and says why.
+  - **Edge case 2.** A setting names the path of a tool. That copy is used and nothing is searched. It is not held to the lowest version: the user named it, and the snapshot records its version. The setting does not apply to the TypeScript compiler or pyright: only tmb's pinned copy is used.
+  - **Edge case 3.** Apple's clangd reports Apple's own version number. tmb takes it as the LLVM release it is built from.
+- **The path setting and tmb's tools folder are per machine.** Both sit in tmb's state folder, which each release channel keeps for itself. The setting is a file the user edits.
+  - **Example.** A machine has the stable and the dev channel. Each keeps its own tools, so a pin that changes on dev never changes what stable uses.
+- **The lowest version tmb supports** is per tool:
+
+  | Tool | Lowest version |
+  |---|---|
+  | rust-analyzer | The one in Rust toolchain 1.92.0, or a standalone release built on or after 2025-09-14 |
+  | clangd | 16 |
+  | `go` | 1.22 |
+  | JDK | 11 |
+- **Only what a repo needs.** A tool is looked for when a repo in its language is indexed.
+  - **Example.** A Python repo on a machine with no Rust. rust-analyzer is never looked for or installed.
+- **tmb installs a tool, never a language.** The `go` command, a JDK, the Rust toolchain and a Python environment are the user's. A repo cannot be built on a machine without them, and they are too large to add unasked.
+  - **Example.** A Java repo on a machine with no JDK. Name-based resolution builds the graph and the answer says a JDK is missing.
+- **An install is asked for, checked, and never part of a read.** `tmb tools install` installs the tools the repo's languages miss, or one language's. Running the command is the yes: it asks nothing. `tmb init` asks nothing either ([2_ONBOARD.md](flows-2_ONBOARD#init-asks-nothing)): it names the missing tools and the command. A read of the graph downloads nothing: it uses name-based resolution and names the command.
+  - **How.** The pinned release comes from the tool's own release page and is checked against a checksum tmb carries. A failed check installs nothing and leaves nothing behind.
+  - **Edge case 1.** A setting on the machine turns installs off, for a machine that may not download programs. Every tool is then the user's own or missing, and the note says installs are off.
+  - **Edge case 2.** The tool has no release for this machine, such as clangd on Linux arm64. The note says so and offers nothing.
+  - **Edge case 3.** tmb's pin moves to a newer release. A copy tmb already installed is still used; a new one is installed only when none on the machine is usable.
+  - **Edge case 4.** The pin of the TypeScript compiler or pyright moves. Only the pinned version is used, so the installed copy counts as missing and the note names the install command.
+  - **How, for the TypeScript compiler and pyright.** The pinned package comes from the npm registry and is checked the same way.
+  - **Edge case 5.** The repo has no index yet, and the command names no language. It refuses: the index is how tmb knows the repo's languages.
+  - **Edge case 6.** A tool's project publishes no checksum file. tmb's checksum is the hash of the official download, matched to the release page's own digest.
+- **The snapshot records whose copy built it**, with its version, so an answer can say which tool it rests on and a changed copy rebuilds the snapshot.
+- **`tmb tools` lists them.** For each language in the repo: the tool, whose copy, its version, or that it is missing.
+
+| Language | Tool | The user's copy | tmb installs |
+|---|---|---|---|
+| TypeScript, JavaScript | The TypeScript compiler | Not looked for | The pinned compiler |
+| Python | pyright | Not looked for; a Python environment is needed | The pinned pyright |
+| Go | go/types | The `go` command, needed | Nothing: tmb builds its small helper from source it carries, with the user's `go` |
+| Java | javac | A JDK, needed | Nothing: tmb carries a small adapter |
+| Rust | rust-analyzer | From rustup or on PATH; the Rust toolchain is needed | The pinned rust-analyzer |
+| C, C++ | clangd | On PATH; the compile database is needed | The pinned clangd |
+
+- **Go's helper is built once, from source tmb carries.**
+  - **When.** The first time a Go repo is indexed. It is a local compile and downloads nothing, so a setting that turns installs off does not stop it.
+  - **With the user's `go`,** the same one that then runs it. A helper built by an older `go` gives wrong answers, so it is rebuilt when the user's `go`, tmb's source or the machine's kind changes. The old one is removed once the new one is finished, so a build under way in another session is not cut off.
+  - **The build takes none of the user's Go settings,** not the environment's and not Go's own settings file, and uses no network. The run takes them as before. The build uses the user's Go build cache.
+  - **A failed build** means name-based resolution for Go, with a note that gives the whole error. It is not tried again until the user's `go` or tmb's source changes, or the user asks for a rebuild.
+  - **The snapshot records** the user's `go` and the helper: its source and the `go` that built it, also when the build failed. `tmb tools` lists the helper with Go.
+  - **Edge case 7.** The user sets Go to build for another operating system. The helper is still built for this machine.
+  - **Edge case 8.** The helper cannot check a package at all, such as a repo or one of its dependencies that needs a newer Go than the user's. That is an error and name-based resolution is used; it is never taken as "no call is known". The helper tells these cases by Go's own signals, never by the text of a message. An ordinary type error in a file is not this case: its calls are unresolved, and counted.
+
+### Data sources: cases
+
+The cases of [Data sources](#data-sources).
+
+```mermaid
+flowchart LR
+    F1["saveOrder()"] -->|writes| T["Table: orders"]
+    F2["listOrders()"] -->|reads| T
+    F3["exportReport()"] -->|writes| B["Object storage"]
+    T -.->|"not in the graph"| X["Columns, keys, links between tables"]
+```
+
+- **A data source is one node: its kind and its name.** It has no members and no edges to another data source. The edges are reads and writes, from the code that touches it.
+  - **Example 1.** A task changes the table `orders`. The graph answers which functions read or write `orders`, so the worker reads those and not the whole repo.
+  - **Example 2.** A function sends a file to a bucket named in a setting. The name is not in the code, so the edge goes to the store alone: object storage.
+  - **Edge case 1.** An index is inside the store, so it is no node. A trigger is code that runs in the store, so it is a function node, with an edge to its table.
+  - **Edge case 2.** The store runs a trigger; no code calls it by name. So no call ever resolves to a trigger, even one that shares its name.
+  - **Edge case 3.** A trigger written in a string inside a method is still a function, and the method is its parent. Its kind follows SQL, where it is declared outside any type.
+  - **A node names its own language when it differs from its file's.** A trigger in a TypeScript string is an SQL node in a TypeScript file. Every other node has its file's language.
+- **Whatever a statement names as a table is a table node.** The graph does not judge which tables matter.
+  - **Example 1.** A view, a virtual table and a system table such as `sqlite_master` are each a table node.
+  - **Example 2.** `CREATE TABLE orders` and `CREATE INDEX … ON orders` change `orders`, so each is a write to `orders`. The index itself is no node.
+  - **Example 3.** A trigger's body reads and writes tables. Those edges start at the trigger.
+  - **Edge case 4.** A foreign key is a link between two tables, so it is no edge in the graph.
+- **A table's name is its last part.** `main.orders` and `orders` are one node. The graph does not know which database a statement runs on, so two databases that each hold an `orders` share one node.
+- **A name the code does not state gives the kind alone.** This holds for a table as for a bucket.
+  - **Example 1.** A statement built around a table name held in a variable has an edge to the store, not to a table.
+  - **Example 2.** A placeholder stands where a table's name would be. The statement names no table there.
+  - **Edge case 5.** `COPY orders FROM 's3://reports/…'` is a write to the table `orders`. The address is not read as a bucket: tmb keeps no list of address schemes of its own.
+- **A data source belongs to no file.** It is one node for the repo, wherever its name is written. A trigger is code, so it lives where it is written: in its file, or in the function that holds its string.
+- **The names come from a tool.** A table name in an SQL statement, in a file or in a string in code, comes from an SQL parser chosen as every tool is ([Name-based and type-based resolution](#name-based-and-type-based-resolution)). A call that reaches a store is known from the call's own answer: it is external, to a package.
+  - **The parser.** tmb carries sqlparser-rs, built from its source at a pinned version and loaded only when a repo has SQL.
+  - **Edge case 6.** The parser cannot read a statement. The statement gives no edge and is counted in the snapshot's note. tmb keeps no pattern of its own beside the parser.
+- **SQL in a string is found by parsing it.** Any string that starts like a statement is given to the parser, in any letter case. An interpolated value becomes a placeholder. A table counts only when the statement parses cleanly.
+  - **Example 1.** `"select * from orders where id = " + id` parses, so it is a read of `orders`.
+  - **Example 2.** The label `"Insert row"` starts like a statement and does not parse, so it gives nothing.
+  - **Edge case 7.** The string does not say which dialect it is. The parser tries every dialect. The tables count when every dialect that parses the string names the same ones.
+  - **Edge case 8.** A label that is also a valid statement, such as `"Delete row"` or `"Select one from the list"`, gives a false table. Planned (trustmybot/tmb#350): the store the code uses names the dialect, so a label that is no statement in that dialect gives nothing.
+- **A pipeline's own graph is not rebuilt.** A tool that runs steps as a graph draws it itself. The functions its steps run are ordinary code nodes.
+  - **Example.** A scheduled pipeline has five steps. The graph holds the five functions and what each reads and writes, not the order the pipeline runs them in.
+
+- **The list of store packages is generated, never written by hand.** It joins two sources from the OpenTelemetry project at pinned commits: its list of store systems, and its instrumentations, which say which package reaches which system. Planned (trustmybot/tmb#378): the list is generated, and no call gets an edge to a store through it yet.
+  - **Example 1.** A call into `pg` is an edge to a relational database. A call into `kafkajs` is an edge to a queue.
+  - **Example 2.** A store package the sources do not cover gives no data source node. Its SQL strings still give table nodes.
+  - **Edge case 9.** A package serves several stores, such as a cloud provider's SDK. The package alone does not say the kind, so the call gives no data source node.
+
+  - **Edge case 10.** Python code imports a module, and the list names the package it was installed from. The installed package's own metadata, in the Python environment type-based resolution found, says which package holds the module. With no environment, the call gives no data source node.
+
+**Four kinds of call give no edge, since nothing in the code proves the store or the access:**
+
+- A call into a store package that does not say read or write, such as `pool.query(sql)`.
+- A package that serves several stores, where the package alone does not say the kind.
+- A store in a language's standard library, such as Python's `sqlite3`. The sources list packages only.
+- Object storage. The sources name no object store.
+
+### Areas: cases
+
+The cases of [Areas](#areas).
+
+- **Planned: an area holds functions, not only files** (trustmybot/tmb#308).
+  - **Example 1.** `billing/` holds only billing code. One path pattern places every function in it.
+  - **Example 2.** `utils.ts` holds `formatInvoice` and `hashPassword`. The first is in billing and the second in login.
+  - **Example 3.** A test file tests both billing and login. Its billing tests are in billing and tests, its login tests in login and tests. The file is in all three.
+- **A file can be in several areas, and has one main area**, by the order in the chart.
+
+```mermaid
+flowchart TD
+    A[A file is in several areas] --> B{In a nested area?}
+    B -- yes --> M1[The nested area is its main area]
+    B -- no --> C{One pattern the most exact?}
+    C -- yes --> M2[That area is its main area]
+    C -- no --> D[The name that sorts first is its main area]
+    T["tests always comes last"] -.-> C
+```
+
+- **Example 1.** A test file inside billing has billing as its main area and is also in tests.
+- **Example 2.** A test file that both a billing pattern and a login pattern match is in billing, login and tests. Its main area is the one with the most exact pattern.
+- **Why the most exact pattern wins.** In a CODEOWNERS file, the usual standard for "who owns which paths", the last matching pattern wins. Areas have no order between them, so the most exact pattern wins, as in URL routing.
+
+| Case | What happens |
+|---|---|
+| A pattern matches no file | Refused, with the reason |
+| A file is in no area | Listed, with the count, so the planner sees what is not placed yet |
+| A rebuild | Areas are kept and re-checked, as concepts are |
+| An area matches no file at a re-check | Marked broken |
+| An area's size moved by more than a quarter since it was written | Marked for the planner to look at |
+| A search or a scope names an unknown area | Refused, with the list of areas |
+
+Where an area shows:
+
+- **Answers.** Every file's and function's answer names its areas, main one first.
+- **Search and scoping** can stay inside one area and the areas nested in it, or leave areas out, such as tests. A filter matches any area a file is in. The anchors a caller names stay in a scope regardless.
+- **The dashboard's Code page** draws the files of an area inside a folder in one tinted box.
+
+### Answers and the Code page
+
+The cases of [Consumers](#consumers).
+
+- **The dashboard has a Code page**: folders, then files, then functions, one level at a time, and a view of one function with its callers and what it calls. It never draws every function at once. In a multi-repo workspace it opens on the list of repos, and the page's address names the repo, so a link to one repo's graph can be shared. Its top folder shows the repo's files per language ([What is not read, and a file's language](#what-is-not-read-and-a-files-language)).
+- **Each caller and each callee is listed once, with its lines**, in the tools' answers, on the command line and on the dashboard. A row shows at most 10 lines and counts the rest. The cap of 50 counts distinct rows, and the answer says how many were cut.
+  - **Example.** A test file full of unnamed callbacks is one caller with many lines, not one row per call.
+  - **Edge case.** A call and a construction of the same target are two rows.
+- **A lookup that finds nothing names the nearest names**: up to five, each with its file, from the names the graph holds. A name equal but for case comes first, then names that share a prefix or differ by a small edit, the shorter first. Unnamed functions stay out, and the miss is still recorded.
+  - **Example.** A lookup of `symbolCards` finds no symbol and names `symbolCard`, with its file.
+
+### Benchmark detail
+
+The repos, the scoring rules and the judging rules of [the graph's own scores](#the-graphs-own-scores).
+
+| Language | Repos | Ground truth for nodes (files, types, functions) | Ground truth for edges |
+|---|---|---|---|
+| TypeScript and JavaScript | tmb, hono | The TypeScript compiler | The TypeScript compiler |
+| Python | flask, datasette, requests, rich, httpx | Python's own parser | tmb's pinned pyright: where it says each call points. A call it cannot answer, such as one into an installed package, is counted and not judged |
+| Go | gin | Go's own parser | Go's type checker |
+| Java | jsoup | javac | javac |
+| Rust | ripgrep | rust-analyzer | rust-analyzer |
+| C, C++ | libuv, leveldb | libclang | libclang |
+
+- **The scores are kept in a file in the repo**, one set per resolution, per language and per repo. Precision is a test on every pull request: for TypeScript and JavaScript on tmb and hono, for Python on a small repo kept in the tests. Planned ([Planned](#planned)): a runner checks every other score and fails when one falls; today they are checked only when the benchmark is run by hand.
+- **Every repo is at a fixed commit, tmb's own included.** New code in tmb would otherwise move the scores with no change to the graph. A pin moves only in a pull request that runs the benchmark again.
+- **Recall is scored against the ground truth**: of the in-repo edges the ground truth gives, the share the graph has. Unresolved calls are not the measure, because some of them reach outside the repo.
+- **Recall gets a second ground truth: the calls seen when the repo's own tests run.** Every call seen at runtime is real, so recall against it is trusted, and it catches calls the compiler misses. The compiler stays the ground truth for precision: an edge the tests never run is not wrong, since tests do not run every path. The one exception is H3's Python arm, which judges precision on the lines the tests ran ([Outcome measures](#outcome-measures)). Call-graph research measures recall this way ([References](#references)). Built for Python and shown in the scores, not yet enforced; how the calls are collected and matched is in [the benchmark README](https://github.com/trustmybot/tmb/blob/dev/tests/benchmark/README.md#runtime-edge-recall). The other languages have no collector.
+  - **Example.** The tests run `handlers[name](req)` and record a call to `getUser`. The compiler cannot say where `handlers[name]` points, so only the runtime ground truth counts the edge the graph missed.
+- **The ground truth counts what the graph counts.** A call through a global variable that holds a function resolves to the variable, so the ground truth counts the variable as its target. Where the page says a thing is no node, such as an overload stub, the ground truth leaves it out too.
+- **A ground truth that grows may raise name-based resolution's false negatives.** When the ground truth starts to count edges name-based resolution cannot prove, its false negatives rise with no edge lost. The new score is recorded with the issue, as an accepted fall is.
+- **A language with no module is not scored.** It joins the benchmark when its module does (trustmybot/tmb#141).
+- **The repos are named only in the benchmark.** No code of the graph names one ([Name-based and type-based resolution](#name-based-and-type-based-resolution)).
+- **Every edge is judged, in the same file or across files.**
+- **Type-based resolution needs a second judge.** In each language the ground truth is also type-based resolution's source: the compiler for TypeScript, pyright for Python. So the ground truth judges the name-based edges and the recall of type-based resolution. The precision of type-based resolution is judged by a second tool for Python, Jedi. Planned ([Planned](#planned)): a second judge for TypeScript, Go, Java, Rust, C and C++; until then the precision of their type-based resolution is not verified.
+  - **Edge case 1.** Jedi names a later binding of the same variable, `convert = staticmethod(convert)` after `def convert`. It agrees with the type-based edge when both are bindings of the same name in the same scope. These are counted on their own.
+  - **Edge case 2.** Jedi gives no answer, or an answer that is not where the name is written. The edge is not judged, and is counted as not judged.
+  - **Edge case 3.** The judge is test setup only: tmb never installs it for a user.
+- **An edge the compiler places outside the repo is a false positive.** The graph has edges only to the repo's own code, so an edge to a repo symbol for a name the compiler declares only outside the repo fails the test.
+- **When an edge is a true positive.** It names a declaration the compiler gives for that name. A false negative lowers recall but fails no test. An edge the compiler cannot answer for is counted and not judged.
+- **Must edges and may edges are scored apart.** Every precision score, target and floor of this page counts must edges only. Recall is given twice: by must edges alone, and by must and may edges together.
+  - **May edges are judged against the calls seen at runtime, as confirmed or unconfirmed.** On a call line the tests ran, a may edge is confirmed when a call from that line reached its target, and unconfirmed when none did. The share confirmed is printed. It has no target or floor yet.
+  - **Example.** `s.area()` has may edges to `Circle.area` and `Square.area`. The tests ran the line with circles only: one confirmed, one unconfirmed, 50%.
+  - **Edge case 1.** Unconfirmed is not wrong. The tests passed no `Square`, and another caller may. A must edge the runtime contradicts is wrong; a may edge only claims that some run might take it.
+  - **Edge case 2.** A may edge on a line no test ran is neither, and is counted on its own.
+  - **Why no floor yet.** Tests exercise few of a class's subclasses, so the share confirmed measures the tests as much as the rule. The rule itself is held by a test: every may edge must be one its rule licenses ([Edges on proof](#edges-on-proof)).
+- **Why name-based resolution has false negatives.** Two reasons:
+  - It leaves a call unresolved when proving it needs the type of the thing it is called on ([Edges on proof](#edges-on-proof)).
+  - Where a language has its own tool, name-based resolution does not grow toward it ([Name-based and type-based resolution](#name-based-and-type-based-resolution)), so the calls its rules do not yet prove stay unresolved. Those false negatives are type-based resolution's to find, not name-based resolution's bugs.
+  - **Example.** C's name-based resolution misses thousands of calls by bare name in libuv; clangd, the language's tool, makes those edges.
+
+### Schema
+
+The code graph lives in its own SQLite file, apart from the record, so a build never holds the record's write lock: `.tmb/graph.db`, or in a multi-repo workspace one per repo, `.tmb/graphs/<repo>.db`. Its schema is `src/engine/graph/database/db.ts`.
+
+**The graph is rows in SQLite tables, not a graph database.** A node is a row and an edge is a row that names two nodes. "Graph" is what the data means. The storage is relational.
+
+- **Example.** "Who calls `tax`?" is one lookup: the rows of `edges` whose target is `tax`.
+
+Every table and column of the graph file. Where the file lives is in [Schema](#schema).
+
+#### How the graph is stored
+
+**The graph is rows in SQLite tables, not a graph database.** A node is a row and an edge is a row that names two nodes. "Graph" is what the data means. The storage is relational.
+
+```mermaid
+flowchart LR
+    subgraph M["What it means: a graph"]
+        A["Cart.total, a method"] -- calls --> B["tax, a function"]
+    end
+    subgraph S["How it is stored: tables"]
+        R1["symbols: one row for Cart.total, one for tax"]
+        R2["edges: one row, from Cart.total to tax, kind calls"]
+    end
+    M --> S
+```
+
+| What the graph has | Where it is stored |
+|---|---|
+| A node: a directory, a file, a symbol | A row in `dirs`, `files` or `symbols` |
+| An edge: holds, calls, imports, reads, writes | A row in `edges`, naming the two nodes and the edge type |
+| The commit a graph was built at | A row in `layers` |
+
+- **Example 1.** "Who calls `tax`?" is one lookup: the rows of `edges` whose target is `tax`.
+- **Example 2.** "What does a change to `tax` reach?" follows edges several steps. tmb repeats the one-step lookup. The storage has no path query of its own.
+- **The diagram below is an entity-relationship diagram.** It fits because the storage is tables: it shows the tables and how their rows point at each other. It is not a picture of a project's graph. What a node and an edge mean is in [Node labels](#node-labels) and [Edges on proof](#edges-on-proof).
+
+**Why SQLite.**
+
+| Reason | What it means |
+|---|---|
+| Many programs open it at once | Several sessions, the dashboard and git's hook read and write the same graph. SQLite lets many programs read while one writes. The embedded graph database tested (Kuzu) and DuckDB let one program hold the file, so every other session had no graph |
+| Nothing to install or run | SQLite is inside the tmb program. A graph database is a server to run, or a native engine to install beside tmb that can be missing or crash, and tmb runs no background program ([PRINCIPLES.md](architecture-PRINCIPLES#9-gate-the-outcome-never-babysit)) |
+| One file per repo | The graph is a cache built from git. It is thrown away and rebuilt as one file, and it works offline |
+| One step per write | A whole snapshot is applied in one transaction, so a reader sees the old graph or the new one |
+| Search is built in | Search by name uses SQLite's own text index |
+| The same store as the record | One kind of storage to upgrade, check and debug |
+| The questions are short | Almost every question is one step or a few: who calls this, what is in this file. A graph database earns its place on long path queries, which tmb does not ask |
+
+- **Example.** Two sessions work in one repo and a commit lands. Git's hook updates the graph while both sessions keep reading it.
+- **Edge case 1.** Two programs write at the same moment. The second waits for the first, then writes.
+- **Edge case 2.** A question that needs many steps over a very large repo would be slower than in a graph database. No such question is asked today.
+
+#### What the file holds
+
+**This section lists every table and column of the graph file.** A schema change updates it in the same pull request. [graph-schema.test.ts](https://github.com/trustmybot/tmb/blob/dev/tests/lint/graph-schema.test.ts) checks it against a fresh graph file in both directions, under `bun run lint:schema`, and names each drift (trustmybot/tmb#440).
+
+| Group | Tables | Rebuilt from |
+|---|---|---|
+| Layers | `layers` | the next read or build |
+| Map | `dirs`, `files`, `symbols`, `edges`, `may_edges` | a commit in git, one copy per layer |
+| Parse cache | `parsed` | file contents, keyed by blob, language and extractor version |
+| Concepts and areas | `concepts`, `concept_anchors`, `areas` | nothing: agents write them, and a rebuild keeps and re-checks them |
+| Misses | `misses` | nothing: lookups that found nothing, or that an agent reported wrong |
+| Search | `symbols_fts`, `files_fts`, `dirs_fts` | the rows they index |
+
+- **Layers.** `base` is the base branch's commit. `task:<id>` is an open task's commit laid on top, and `feature:<id>` is a feature branch's tip, for each feature branch that is neither merged nor closed.
+- **Its own schema version.** The graph file has its own version and upgrade steps, apart from the record's. A file a newer tmb made is refused. A snapshot built by an older extractor is rebuilt at the next read.
+- **No link across the two files.** A graph row holds a task id, a feature id or a commit as a plain value.
+- **Every graph has the `tests` area** from the start, marked `builtin`.
+
+#### Diagram
+
+```mermaid
+erDiagram
+
+    concepts ||--o{ concept_anchors : "concept_id (CASCADE)"
+    areas |o--o{ areas : "parent_id (SET NULL)"
+    layers {
+        TEXT layer PK
+        TEXT commit_sha "NOT NULL"
+        INTEGER extractor "NOT NULL"
+        TEXT built_at "NOT NULL"
+        INTEGER files "NOT NULL"
+        INTEGER symbols "NOT NULL"
+        INTEGER edges "NOT NULL"
+        INTEGER unresolved "NOT NULL"
+        INTEGER unresolved_imports "NOT NULL"
+        INTEGER functions "NOT NULL"
+        INTEGER not_parsed "NOT NULL"
+        TEXT not_read "NOT NULL"
+        TEXT strategy "NOT NULL"
+        TEXT strategy_note
+        TEXT built_with
+    }
+    dirs {
+        TEXT layer PK "NOT NULL"
+        TEXT path PK "NOT NULL"
+        TEXT parent
+        INTEGER depth "NOT NULL"
+        TEXT summary "NOT NULL"
+        TEXT summary_source "NOT NULL"
+        INTEGER file_count "NOT NULL"
+    }
+    files {
+        TEXT layer PK "NOT NULL"
+        TEXT path PK "NOT NULL"
+        TEXT dir "NOT NULL"
+        TEXT lang
+        TEXT blob "NOT NULL"
+        INTEGER size "NOT NULL"
+        TEXT lane "NOT NULL"
+        TEXT summary "NOT NULL"
+        TEXT summary_source "NOT NULL"
+        TEXT parse_error
+        TEXT language
+        TEXT language_type
+    }
+    symbols {
+        INTEGER id PK
+        TEXT layer "NOT NULL"
+        TEXT path "NOT NULL"
+        TEXT kind "NOT NULL"
+        TEXT qualified_name "NOT NULL"
+        TEXT name "NOT NULL"
+        TEXT signature "NOT NULL"
+        TEXT doc "NOT NULL"
+        INTEGER start_line
+        INTEGER end_line
+        INTEGER exported "NOT NULL"
+        INTEGER parent_id
+        INTEGER unnamed "NOT NULL"
+        INTEGER named_id
+    }
+    edges {
+        TEXT layer "NOT NULL"
+        INTEGER src_id "NOT NULL"
+        INTEGER dst_id
+        TEXT dst_name "NOT NULL"
+        TEXT kind "NOT NULL"
+        TEXT resolution "NOT NULL"
+        INTEGER line
+        INTEGER pos
+        TEXT hint
+        TEXT call_state
+        TEXT strategy
+    }
+    may_edges {
+        TEXT layer "NOT NULL"
+        INTEGER src_id "NOT NULL"
+        INTEGER dst_id "NOT NULL"
+        TEXT kind "NOT NULL"
+        INTEGER line
+        INTEGER pos
+        INTEGER candidates "NOT NULL"
+        TEXT rule "NOT NULL"
+    }
+    parsed {
+        TEXT blob PK "NOT NULL"
+        TEXT lang PK "NOT NULL"
+        INTEGER extractor PK "NOT NULL"
+        TEXT extraction
+        TEXT error
+    }
+    concepts {
+        TEXT id PK
+        TEXT name "NOT NULL; UNIQUE"
+        TEXT kind "NOT NULL"
+        TEXT body "NOT NULL"
+        TEXT design_page
+        TEXT status "NOT NULL"
+        TEXT status_reason
+        TEXT checked_at
+        TEXT checked_sha
+        TEXT created_by "NOT NULL"
+        TEXT updated_by "NOT NULL"
+        TEXT created_at "NOT NULL"
+        TEXT updated_at "NOT NULL"
+    }
+    concept_anchors {
+        TEXT concept_id PK,FK "NOT NULL; → concepts.id"
+        INTEGER ordinal PK "NOT NULL"
+        TEXT path "NOT NULL"
+        TEXT qualified_name "NOT NULL"
+        INTEGER present "NOT NULL"
+    }
+    areas {
+        TEXT id PK
+        TEXT name "NOT NULL; UNIQUE"
+        TEXT purpose "NOT NULL"
+        TEXT parent_id FK "→ areas.id"
+        TEXT include "NOT NULL"
+        TEXT exclude "NOT NULL"
+        INTEGER builtin "NOT NULL"
+        TEXT status "NOT NULL"
+        TEXT status_reason
+        INTEGER file_count "NOT NULL"
+        INTEGER written_count "NOT NULL"
+        TEXT checked_sha
+        TEXT created_by "NOT NULL"
+        TEXT updated_by "NOT NULL"
+        TEXT created_at "NOT NULL"
+        TEXT updated_at "NOT NULL"
+    }
+    misses {
+        INTEGER id PK
+        TEXT at "NOT NULL"
+        TEXT lookup "NOT NULL"
+        TEXT query "NOT NULL"
+        TEXT detail "NOT NULL"
+        TEXT actor "NOT NULL"
+    }
+```
+
+#### Tables
+
+##### `layers`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `layer` | TEXT | nullable |  | PK |
+| `commit_sha` | TEXT | NOT NULL |  |  |
+| `extractor` | INTEGER | NOT NULL |  |  |
+| `built_at` | TEXT | NOT NULL |  |  |
+| `files` | INTEGER | NOT NULL |  |  |
+| `symbols` | INTEGER | NOT NULL |  |  |
+| `edges` | INTEGER | NOT NULL |  |  |
+| `unresolved` | INTEGER | NOT NULL |  |  |
+| `unresolved_imports` | INTEGER | NOT NULL | `0` |  |
+| `functions` | INTEGER | NOT NULL | `0` |  |
+| `not_parsed` | INTEGER | NOT NULL | `0` |  |
+| `not_read` | TEXT | NOT NULL | `'{}'` |  |
+| `strategy` | TEXT | NOT NULL | `'name-based'` |  |
+| `strategy_note` | TEXT | nullable |  |  |
+| `built_with` | TEXT | nullable |  |  |
+
+##### `dirs`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `layer` | TEXT | NOT NULL |  |  |
+| `path` | TEXT | NOT NULL |  |  |
+| `parent` | TEXT | nullable |  |  |
+| `depth` | INTEGER | NOT NULL |  |  |
+| `summary` | TEXT | NOT NULL | `''` |  |
+| `summary_source` | TEXT | NOT NULL | `'none'` |  |
+| `file_count` | INTEGER | NOT NULL | `0` |  |
+
+Table constraints:
+
+- PRIMARY KEY `(layer, path)`
+
+##### `files`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `layer` | TEXT | NOT NULL |  |  |
+| `path` | TEXT | NOT NULL |  |  |
+| `dir` | TEXT | NOT NULL |  |  |
+| `lang` | TEXT | nullable |  |  |
+| `blob` | TEXT | NOT NULL |  |  |
+| `size` | INTEGER | NOT NULL |  |  |
+| `lane` | TEXT | NOT NULL |  |  |
+| `summary` | TEXT | NOT NULL | `''` |  |
+| `summary_source` | TEXT | NOT NULL | `'none'` |  |
+| `parse_error` | TEXT | nullable |  |  |
+| `language` | TEXT | nullable |  |  |
+| `language_type` | TEXT | nullable |  |  |
+
+Table constraints:
+
+- PRIMARY KEY `(layer, path)`
+
+##### `symbols`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `id` | INTEGER | nullable |  | PK |
+| `layer` | TEXT | NOT NULL |  |  |
+| `path` | TEXT | NOT NULL |  |  |
+| `kind` | TEXT | NOT NULL |  |  |
+| `qualified_name` | TEXT | NOT NULL |  |  |
+| `name` | TEXT | NOT NULL |  |  |
+| `signature` | TEXT | NOT NULL | `''` |  |
+| `doc` | TEXT | NOT NULL | `''` |  |
+| `start_line` | INTEGER | nullable |  |  |
+| `end_line` | INTEGER | nullable |  |  |
+| `exported` | INTEGER | NOT NULL | `0` |  |
+| `parent_id` | INTEGER | nullable |  |  |
+| `unnamed` | INTEGER | NOT NULL | `0` |  |
+| `named_id` | INTEGER | nullable |  |  |
+| `lang` | TEXT | NOT NULL | `''` | The node's own language when it differs from its file's |
+
+##### `edges`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `layer` | TEXT | NOT NULL |  |  |
+| `src_id` | INTEGER | NOT NULL |  |  |
+| `dst_id` | INTEGER | nullable |  |  |
+| `dst_name` | TEXT | NOT NULL |  |  |
+| `kind` | TEXT | NOT NULL |  |  |
+| `resolution` | TEXT | NOT NULL |  | CHECK `resolution IN ('exact', 'name', 'unresolved')` |
+| `line` | INTEGER | nullable |  |  |
+| `pos` | INTEGER | nullable |  |  |
+| `hint` | TEXT | nullable |  |  |
+| `call_state` | TEXT | nullable |  | CHECK `call_state IN ('resolved', 'external', 'unresolved')` |
+| `strategy` | TEXT | nullable |  | CHECK `strategy IN ('name-based', 'type-based')` |
+
+##### `may_edges`
+
+One row per may edge ([Edges on proof](#edges-on-proof)), from the call at `line` and `pos` in `src_id` to `dst_id`. A table of its own, so no lookup, count or score of must edges counts a may edge.
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `layer` | TEXT | NOT NULL |  |  |
+| `src_id` | INTEGER | NOT NULL |  |  |
+| `dst_id` | INTEGER | NOT NULL |  |  |
+| `kind` | TEXT | NOT NULL |  |  |
+| `line` | INTEGER | nullable |  |  |
+| `pos` | INTEGER | nullable |  |  |
+| `candidates` | INTEGER | NOT NULL |  | CHECK `candidates >= 1`; the number of may edges of the call site |
+| `rule` | TEXT | NOT NULL |  | The rule that made the edge: `override` today |
+
+##### `parsed`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `blob` | TEXT | NOT NULL |  |  |
+| `lang` | TEXT | NOT NULL |  |  |
+| `extractor` | INTEGER | NOT NULL |  |  |
+| `extraction` | TEXT | nullable |  |  |
+| `error` | TEXT | nullable |  |  |
+
+Table constraints:
+
+- PRIMARY KEY `(blob, lang, extractor)`
+
+##### `concepts`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `id` | TEXT | nullable |  | PK |
+| `name` | TEXT | NOT NULL |  | UNIQUE |
+| `kind` | TEXT | NOT NULL |  | CHECK `kind IN ('flow', 'rule')` |
+| `body` | TEXT | NOT NULL |  |  |
+| `design_page` | TEXT | nullable |  |  |
+| `status` | TEXT | NOT NULL |  | CHECK `status IN ('verified', 'broken')` |
+| `status_reason` | TEXT | nullable |  |  |
+| `checked_at` | TEXT | nullable |  |  |
+| `checked_sha` | TEXT | nullable |  |  |
+| `created_by` | TEXT | NOT NULL |  |  |
+| `updated_by` | TEXT | NOT NULL |  |  |
+| `created_at` | TEXT | NOT NULL |  |  |
+| `updated_at` | TEXT | NOT NULL |  |  |
+
+##### `concept_anchors`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `concept_id` | TEXT | NOT NULL |  | FK → `concepts.id` ON DELETE CASCADE |
+| `ordinal` | INTEGER | NOT NULL |  |  |
+| `path` | TEXT | NOT NULL |  |  |
+| `qualified_name` | TEXT | NOT NULL | `''` |  |
+| `present` | INTEGER | NOT NULL | `1` |  |
+
+Table constraints:
+
+- PRIMARY KEY `(concept_id, ordinal)`
+
+##### `areas`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `id` | TEXT | nullable |  | PK |
+| `name` | TEXT | NOT NULL |  | UNIQUE |
+| `purpose` | TEXT | NOT NULL |  |  |
+| `parent_id` | TEXT | nullable |  | FK → `areas.id` ON DELETE SET NULL |
+| `include` | TEXT | NOT NULL |  |  |
+| `exclude` | TEXT | NOT NULL |  |  |
+| `builtin` | INTEGER | NOT NULL | `0` |  |
+| `status` | TEXT | NOT NULL |  | CHECK `status IN ('ok', 'broken', 'review')` |
+| `status_reason` | TEXT | nullable |  |  |
+| `file_count` | INTEGER | NOT NULL | `0` |  |
+| `written_count` | INTEGER | NOT NULL | `0` |  |
+| `checked_sha` | TEXT | nullable |  |  |
+| `created_by` | TEXT | NOT NULL |  |  |
+| `updated_by` | TEXT | NOT NULL |  |  |
+| `created_at` | TEXT | NOT NULL |  |  |
+| `updated_at` | TEXT | NOT NULL |  |  |
+
+##### `misses`
+
+| Column | Type | Null | Default | Constraints |
+|---|---|---|---|---|
+| `id` | INTEGER | nullable |  | PK |
+| `at` | TEXT | NOT NULL |  |  |
+| `lookup` | TEXT | NOT NULL |  |  |
+| `query` | TEXT | NOT NULL |  |  |
+| `detail` | TEXT | NOT NULL | `''` |  |
+| `actor` | TEXT | NOT NULL |  |  |
+
+#### Foreign keys
+
+| Column | References | On delete |
+|---|---|---|
+| `concept_anchors.concept_id` | `concepts.id` | CASCADE |
+| `areas.parent_id` | `areas.id` | SET NULL |
+
+The graph file opens with `foreign_keys = ON`.
+
+#### Search indexes
+
+All are FTS5 virtual tables.
+
+| Index | File | Indexed columns | Unindexed columns | Tokenizer |
+|---|---|---|---|---|
+| `symbols_fts` | graph | `terms`, `doc` | `symbol_id`, `layer` | default |
+| `files_fts` | graph | `terms`, `summary` | `layer`, `path` | default |
+| `dirs_fts` | graph | `terms`, `summary` | `layer`, `path` | default |
+
+#### Indexes
+
+| Index | Table | Columns | Unique |
+|---|---|---|---|
+| `files_dir` | `files` | `layer, dir` | no |
+| `symbols_named` | `symbols` | `named_id` | no |
+| `symbols_parent` | `symbols` | `parent_id` | no |
+| `symbols_path` | `symbols` | `layer, path` | no |
+| `symbols_qualified` | `symbols` | `layer, qualified_name COLLATE NOCASE` | no |
+| `symbols_name` | `symbols` | `layer, name COLLATE NOCASE` | no |
+| `edges_name` | `edges` | `layer, dst_name` | no |
+| `edges_dst` | `edges` | `dst_id` | no |
+| `edges_src` | `edges` | `src_id` | no |
+| `may_edges_dst` | `may_edges` | `dst_id` | no |
+| `may_edges_src` | `may_edges` | `src_id` | no |
+
+### References
+
+The research and tools the edge labels and the [Benchmark](#benchmark) rest on.
+
+| Source | What it shows |
+|---|---|
+| [PyCG: Practical Call Graph Generation in Python](https://arxiv.org/abs/2103.00587), Salis et al., ICSE 2021 | Python call graphs scored by precision and recall, each on its own: about 99% precision and 70% recall |
+| [Jarvis: Scalable and Precise Application-Centered Call Graph Construction for Python](https://arxiv.org/abs/2305.05949), 2023 | A later Python tool scored by precision and recall against PyCG, with recall measured from test runs |
+| [On the Recall of Static Call Graph Construction in Practice](https://2020.icse-conferences.org/details/icse-2020-papers/47/On-the-Recall-of-Static-Call-Graph-Construction-in-Practice), Sui et al., ICSE 2020 | Recall measured against the calls seen at runtime; more precision does little for recall, so the two are separate measures |
+| [Total Recall? How Good Are Static Call Graphs Really?](https://2024.issta.org/details/issta-2024-papers/10/Total-Recall-How-Good-Are-Static-Call-Graphs-Really-), ISSTA 2024 | Runtime ground truths for static call graphs, and how far a test-based one can understate recall |
+| [Reducing Static Analysis Unsoundness with Approximate Interpretation](https://cs.au.dk/~amoeller/papers/approx), Laursen, Xu and Møller, PLDI 2024 | Recall raised from 75.9% to 88.1% with negligible loss of precision: the trade of recall first above a precision floor |
+| [Jelly](https://github.com/cs-au-dk/jelly), Aarhus University | A JavaScript and TypeScript call-graph tool that compares call graphs by precision and recall and records runtime call graphs to measure recall |
+| [Optimization of Object-Oriented Programs Using Static Class Hierarchy Analysis](https://doi.org/10.1007/3-540-49538-X_5), Dean, Grove and Chambers, ECOOP 1995 | Class Hierarchy Analysis: a method call through a value of class `B` can reach `B`'s method or any override in a subclass of `B`, read from the class hierarchy alone |
+| [Sourcegraph: precise code navigation](https://sourcegraph.com/docs/code-navigation/precise-code-navigation) | Two tiers of results, precise from a compiler index and search-based from heuristics, with each result marked by its tier |
+| [GitHub: introducing stack graphs](https://github.blog/open-source/introducing-stack-graphs) | Precise name resolution built on tree-sitter, beside search-based results |
+| Code-graph servers for agents: [codegraph](https://glama.ai/mcp/servers/Doublehead/codegraph), [code-graph-mcp](https://github.com/danweinerdev/code-graph-mcp), [code-graph](https://github.com/brandyn-s/code-graph) | Each call edge labelled by certainty, such as exact, inferred or ambiguous, with the candidate count or the resolver that made it |
+
+### Planned
+
+| Piece | Tracked in |
+|---|---|
+| May edges beyond dispatch to an override in Python: the other languages, name-based resolution, a callee reached through a value, a class that fits a protocol, and a 1 of N label on a call the tool answers with several declarations ([Edges on proof](#edges-on-proof)) | A local issue, not on GitHub yet |
+| Precision and recall of import edges ([Benchmark](#benchmark)) | A local issue, not on GitHub yet |
+| A type's fields are nodes, with read and write edges | trustmybot/tmb#312 |
+| A bucket and a collection are data sources ([Data sources](#data-sources)) | trustmybot/tmb#398 |
+| A runner checks every benchmark score and fails when one falls ([Benchmark detail](#benchmark-detail)) | A local issue, not on GitHub yet |
+| A second judge of type-based resolution's precision for TypeScript, Go, Java, Rust, C and C++ ([Benchmark detail](#benchmark-detail)) | A local issue, not on GitHub yet |
+| A call into a store package gets an edge to the store | trustmybot/tmb#378 |
+| A C or C++ function that a macro's expansion defines is a node, supplied by clangd | trustmybot/tmb#431 |
+| bash, SQL and Perl get every function too, each with its own recall test. Their rules are written as tree-sitter queries, the form GitHub's code navigation and Neovim use; TypeScript's rules move to that form after | trustmybot/tmb#141 |
+| A task's scope follows table edges: a function in scope that reads or writes a table brings in the file that defines the table | trustmybot/tmb#309 |
+| The planner keeps concepts and areas written: a rule for when it writes them, and a view of the code not yet placed | trustmybot/tmb#310 |
+| The benchmark scores files and types found, as it scores functions | A local issue, not on GitHub yet |
+| The outcome measures of H1 and H2; of H3, uses that are no calls, and for TypeScript and JavaScript file level and whether a missed relation is reported as unresolved; and a measure designed for each of H4 to H9 ([Outcome measures](#outcome-measures)) | A local issue, not on GitHub yet |
+| Nested and unnamed functions stop being nodes; their calls move to the named symbol around them ([Granularity](#granularity)) | A local issue, not on GitHub yet |
+| Edge scores rolled up to relations between named symbols and between files for the compiler's ground truth and the other languages; Python's runtime recall has them ([The graph's own scores](#the-graphs-own-scores)) | A local issue, not on GitHub yet |
+| A concept's check reads a flow's order, a rule's guard and an area's dependencies, and follows a rename ([Concepts](#concepts)) | A local issue, not on GitHub yet |

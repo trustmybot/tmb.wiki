@@ -1,0 +1,231 @@
+> Generated from [docs/architecture/ENGINE.md](https://github.com/trustmybot/tmb/blob/dev/docs/architecture/ENGINE.md). Edit it there: a change made on the wiki is overwritten.
+
+# The engine
+
+The engine is tmb itself: the record, the code graph, the workflow and its gates. This page says how it is reached, where it judges an outcome, and what it writes. A point where it judges an outcome is a gate: an agent's start, a task's close, the review, a push. How the host is wired to it is in [ADAPTERS.md](architecture-ADAPTERS).
+
+```mermaid
+flowchart LR
+    AG["Agents in a host"] -- tool server --> EN["The engine"]
+    HO["The host, at a gate"] -- host events --> AD["Host adapter"] --> EN
+    GI["git, at a push"] -- "pre-push hook" --> EN
+    HU["The Human"] -- command line --> EN
+    HU -- dashboard --> EN
+    EN --> RC["The record"]
+```
+
+Everything before [Containment](#containment) is the design. Containment is detail for building and debugging.
+
+## Ways into the engine
+
+**Every way in calls the same engine.**
+
+| Way in | Used by | Why |
+|---|---|---|
+| Tool server | Agents in a host | They read briefs and the code graph, and record their work. |
+| Host events, through the host adapter | The host, at a gate | The engine can refuse an action no agent asked it about. |
+| Git's pre-push hook | git | A push to the base branch is checked even when typed by hand. |
+| Command line | The Human | Every step the Human runs by hand, such as init and `tmb doctor`, the health check, and the Human-only steps the planner asks for, such as installing or removing a project skill or a published extension. The list is in the [reference](reference). |
+| Dashboard | The Human | A local web page over the record, where the Human also changes issues: a note, a decision, an edit, a close or a reopen. It changes no task ([PERMISSIONS.md](architecture-PERMISSIONS)). A page's read brings the remote's changes in first ([TRAJECTORY.md](architecture-TRAJECTORY#when-the-syncer-runs)). |
+| Desktop program | The Human | Planned (trustmybot/tmb#79), with the dashboard built in. |
+
+tmb has no slash commands: each action is a terminal command or a tool the planner calls.
+
+**Every way in asks one permission check, and the command line checks for a terminal on the Human's rows.** A tool call and a command-line command name the permission they need, and the [permission table](architecture-PERMISSIONS) says which roles hold it. The command line records every caller as the Human, so it runs a step of the Human's own rows only on a terminal, after the Human types yes.
+
+Those steps are: waiving a review, of a feature branch or of a task; changing a role's permissions; removing tmb from a project, or purging its record. An update is not one. Changing the branching strategy is also the Human's, but no command sets it: the Human asks the planner, or edits the config file ([CONFIG.md](architecture-CONFIG)). Where none is set, the planner applies the preset it recommends.
+
+- **Example 1.** The Human waives a review on a terminal and types yes. The command line runs the step.
+- **Example 2.** An agent runs the same command in its shell, which has no terminal. The command line refuses and changes nothing.
+- **Example 3.** The planner waives the same review through tmb's tool, because the Human asked for it. The planner holds that action, so the tool records the waiver under the planner.
+- **Edge case: a run with no one to ask.** In unattended mode, such as CI, nothing of the Human's passes. A run with no branching strategy set gets the planner's recommended one; a set one is not changed.
+- **Edge case: the terminal check is not proof.** An agent that writes a script which opens its own terminal can pass it. tmb reads no shell command and builds no stronger check; the host's own permission prompt shows the Human a command before an agent runs it.
+
+## Unattended mode
+
+**A session with no one to answer is started in unattended mode.** At session start the engine puts one fact first in its answer: no one can answer in this run. What the planner does then is in its role: apply its defaults and name each one it used.
+
+- **Example 1.** A run in CI, a scheduled job or an agent test.
+- **Example 2.** A question has a recommended answer. That answer counts as the answer: the agent records it as a decision on its issue, names it in its answer, and goes on.
+- **Edge case.** A choice the agent's role leaves to the Human alone is never a default. The agent stops only when no default is safe, and says why.
+
+| Rule | Why |
+|---|---|
+| The fact comes first, before the role | A host may show the agent only the head of a long context, so a line at the end is seen only some of the time. |
+| Whoever starts the run sets the mode, for that run only | It is not stored in the project, so the next session the Human opens is a normal one. |
+| It comes from the engine | The Human's prompt needs no special wording. |
+| It changes guidance only | The gate allows and denies exactly as in a normal session. |
+
+## Containment
+
+**tmb keeps a project's data inside the project, keeps its own program and state in two named places on the machine, and changes nothing it did not write.** For the code that enforces each rule, ask the code graph.
+
+### Gates, not a guard on every write
+
+**tmb checks what is delivered, like CI** ([PRINCIPLES.md](architecture-PRINCIPLES)). It builds no per-write guard, no shell parser and no sandbox. Judging every file write, or parsing every shell command to predict what it writes, cannot be done in general: it denies good commands and misses real writes. Whether the host's sandbox is on is the Human's own setting.
+
+```mermaid
+flowchart LR
+    W["An agent works in its worktree"] --> C1["Task close: the checks run on the commit"]
+    C1 --> C2["Review: the reviewer judges what it did not write"]
+    C2 --> C3["Merge gate: a pull request opens only on a reviewed commit<br/>git's hook refuses an unreviewed push to the base branch"]
+    C3 --> C4["GitHub: a review mark that branch protection can require"]
+```
+
+| Mistake | Caught at |
+|---|---|
+| A worker starts with no task, or on a closed one | Its start: denied |
+| A worker writes outside its worktree | Its host keeps a worker's edits in a folder of its own, where the host can. The close names anything that changed in the main folder since the task started, with the command that puts it back. tmb puts nothing back: the list can hold the Human's own edits. |
+| A task changes files outside its spec | The close names each file. It refuses only on its checks. |
+| A docs task changes code | The close refuses, and names the file |
+| The reviewer edits what it judges | Its role has no editing tool ([ROLES.md](architecture-ROLES#reviewer)) |
+| An unreviewed commit heads for the base branch | The merge gate refuses its pull request. git's pre-push hook refuses a push straight to the base branch, whoever typed it |
+| An agent takes a step its role holds no permission for | The permission check refuses it, and the command line's terminal check holds the Human's rows ([Ways into the engine](#ways-into-the-engine)) |
+| Two tasks change the same file | No lock. git settles it when the work is merged, and a clash holds back the later task's close. |
+
+- **The engine does the git steps itself.** It, not an agent, cuts branches and worktrees, fast-forward merges, pushes and opens pull requests, so every step is recorded.
+- **A freeze stops all work in a project until the Human lifts it** (trustmybot/tmb#64). `tmb freeze --reason` and `tmb unfreeze` are the Human's alone. While a freeze is in force the gate denies worker and reviewer starts, and `task_start`, `task_close`, `task_pr` and `feature_pr` refuse, each with the one refusal text that names who froze, when, why and `tmb unfreeze` ([3_TASKS.md](flows-3_TASKS#task-lifecycle)).
+- **Edge case: deliberate evasion.** It is out of the threat model. Agents make mistakes but do not attack tmb. The fences stop the plain path, and the record shows each deny.
+
+Planned:
+
+- **A skipped gate is found later.** The sync with the remote records it as a finding (trustmybot/tmb#70).
+
+### tmb's own events
+
+**tmb has few hooks. Each is one tmb event, whatever raised it.**
+
+| tmb event | Raised when | The engine's answer | Raised by | In Claude Code |
+|---|---|---|---|---|
+| Session start | A host session opens in a tmb project | The role, the rules and the open work. Never a deny. | Host | Its session start event |
+| Before an agent start | The host is about to start a subagent | A worker needs an open task with a ready worktree; a reviewer's run is opened | Host | Before a call of its agent tool |
+| An agent start that failed | The host could not start the subagent | The run that was opened is ended | Host | After a failed call of its agent tool |
+| A worker in its folder | A worker reads its brief or closes its task, which tells the engine which folder it works in | That folder becomes the task's worktree | Host | Before a call of tmb's brief or close tool |
+| After an agent stop | A subagent has ended | Its run is ended, with the tokens it used where the host tells | Host | Its subagent stop event, with the subagent's token use |
+| Before the planner's turn | The Human sends the main agent a message | The issues changed outside the chat since the planner was last told, or nothing | Host | Its prompt submit event, in the main agent only |
+| Before a push | A push is about to leave the machine | Refused only when it brings unreviewed commits to the base branch, or deletes it | git | git's pre-push hook |
+
+- **Example 1.** An event carries the same fields whatever raised it: the role, the task and what is about to happen. A push tmb makes for an agent carries that agent's role. A push typed by hand is the Human's.
+- **Example 2.** A push is judged by git's pre-push hook, not by reading an agent's command.
+- **Edge case 1.** A task's start and close are not events. The engine checks them itself when it is asked, and a refusal there goes to the caller without a recorded decision.
+- **Edge case 2.** tmb ships its own rules only. Users cannot add rules of their own on these events.
+
+**The planner is told what changed outside its chat, each change once.** A change the Human makes on the dashboard is recorded, but the planner would not see it, so at a session start and before its next turn the planner gets a short list: which issue, what changed, who and when. The record keeps the newest change the planner was told of, so nothing is told twice; when nothing is new, nothing is said. Workers and the reviewer are not told: the planner fits their work to the change.
+
+- **Example 1.** The Human closes an issue on the dashboard, then types "go on" in the chat. The planner's turn opens with that issue named as closed, after the Human's message.
+- **Example 2.** The Human adds a decision while no session is open. The next session start lists it, last in the state's text, and the next turn says nothing more.
+- **Example 3.** The syncer brings in a remote comment. It joins the same list, named as the remote's.
+- **Edge case 3.** The planner's first turn in a project lists nothing: it starts from the record as it is, and is told of each change from then on.
+
+### One program, one build, one engine
+
+**A gate never runs twice or at two versions.** Several things could answer for one project: two channels' programs, or an old build beside a new one. Three rules keep it to one:
+
+1. **One program per project.** The project is tied to the program whose init last wired it. Its host events, its tool server and git's push hook all call that program. A command typed with another channel's program still runs, with one warning line that names the project's program. These commands never say that line: `init`, `remove`, `mcp`, `hook`, `help`, `version`, `update` and `purge`; `pre-push` does. tmb reads the tie from the wiring, never from the record. To find the wiring it reads the hosts the settings name from `config.toml` alone, so the lookup never opens the record and never upgrades one at an older schema; when the settings name no host, it asks every host adapter in turn and takes the first wired one. The record keeps the version that last wired the project as history, which a refresh starts from.
+2. **One build per session.** While a session runs, every tmb call in its project runs the build the session started with. The host files are refreshed only at a session start with no task open ([1_INSTALL.md](flows-1_INSTALL#upgrade)).
+3. **One engine.** Every way in asks the same engine.
+
+One host event, answered ([Gates fail closed](#gates-fail-closed) has every case):
+
+```mermaid
+flowchart TD
+    A["The host raises an event"] --> B["The project's program answers, at the session's build"]
+    B --> D{"The project's record?"}
+    D -- none here --> SILENT2["Allow, nothing recorded"]
+    D -- "damaged, empty or a newer tmb's" --> DENY2["Deny with the cause"]
+    D -- readable --> E{"Which gate?"}
+    E -- a worker starts --> F{"Open task, worktree ready?"}
+    F -- no --> DENY["Deny with the reason, and record it"]
+    F -- yes --> G
+    E -- anything else --> G["Allow"]
+    G --> H{"Decision recorded?"}
+    H -- yes --> OK["The host goes on, and still asks the Human as it would without tmb"]
+    H -- no --> DENY2
+```
+
+### Gates fail closed
+
+**A gate that cannot read the record or record its decision denies. A deny always says why, and what would be allowed.**
+
+| Case | Result |
+|---|---|
+| **A record tmb cannot read** | Closed. A record that is damaged, empty, or reshaped by a newer tmb denies every agent start and push. The deny names the cause and the way out. |
+| **A decision tmb cannot record** | Closed: it denies. |
+| **A push hook that fails** | Closed: it refuses the push. |
+| **No record** | Open: it allows, and nothing is recorded. A project tmb was never set up in is not tmb's to gate. A push hook left in such a repo lets the push go and says so in one line. |
+| **A host event tmb itself cannot answer**, such as input it cannot parse | Open: the host goes on and tmb writes a note. A tmb fault must never break the Human's session. The close and the push still check everything. |
+| **tmb's line in another tool's push hook**, on a machine without tmb | Open: it does nothing, so a teammate's push is not blocked. |
+
+### What tmb writes, and where
+
+**tmb writes only its own entries, only where the Human ran it.**
+
+| Rule | What it means |
+|---|---|
+| **A project's data stays in the project** | The record, one code graph per repo, the task worktrees and small notes on which host files init created sit in tmb's own folder there. Nothing about a project is kept anywhere else on the machine. |
+| **tmb writes only where the Human ran it** | A project gets tmb's files when the Human runs init in it, never because a session opened there. |
+| **tmb changes only what it wrote** | In a host file or a hook it shares with the Human or another tool, tmb adds its own marked entries and leaves the rest. Remove takes out exactly those ([1_INSTALL.md](flows-1_INSTALL#upgrade)). |
+| **Reads outside the project are read-only and named** | tmb looks for the host's program on the machine and reads GitHub through the Human's own command line. |
+| **The host's own instruction file is never written** | The role reaches a session as the engine's answer to its session start. Planned (trustmybot/tmb#112): a published extension may add one reference line and take it out again ([4_EXTENDING.md](flows-4_EXTENDING#published-extensions)). |
+| **No login, no trust, no host settings** | tmb never changes a repo's branch protection, and changes no host setting beyond its own entries. |
+
+**In a project.** Outside its own folder, init writes only these:
+
+| What | Limit |
+|---|---|
+| The host's project files, through its adapter: the tool server's registration, the event wiring and the role files | Each is marked as tmb's. A role file tmb did not write is never overwritten, and one the Human edited is kept ([below](#a-file-tmb-wrote-at-an-update)). |
+| git's pre-push hook in each repo tmb works in | A hook that is another tool's is left alone; with the Human's yes tmb adds one line first in it. |
+| Ignore lines for its folder and for the host files that are the Human's alone | Remove leaves these lines. |
+| `git init` | Once, in a folder that is in no repo and holds none. |
+| Feature and task branches in git | tmb never deletes them while they hold work. |
+
+### A file tmb wrote, at an update
+
+**Each file tmb writes carries its own checksum, on the line after its marker: the sha256 of the file's whole text without that line. tmb reads the checksum line wherever it now sits, so a line inserted above it still counts as an edit. A file whose text matches it is unchanged, and an update replaces it. One whose text does not match is edited, and is the Human's. A file with no checksum line is replaced once only when it carries an earlier build's marker, written before checksums; a file under this build's marker with no checksum line had it deleted, and is kept as edited.** tmb keeps no list of checksums in the project.
+
+| The file | An update, a refresh, or init run again |
+|---|---|
+| Not written by tmb | Never touched |
+| tmb's, unchanged | Replaced by this version's |
+| tmb's, edited since | Kept, and named in the conflict log. Init and the health check say so, and that deleting it and running init brings tmb's back; init then exits 1, and the session start names it |
+| tmb's, unchanged, for something this version no longer ships | Removed |
+| The same, edited | Kept, named in the conflict log, and named by init and the health check |
+| A created agent, or a skill the Human approved (Planned, trustmybot/tmb#437) | Never removed. It is in the record, and is written again from it when missing |
+| Missing | Written |
+
+**The conflict log.** After writing tmb's files, `tmb init` and the session-start refresh both rewrite `.tmb/init-conflicts.log`, one line per edited file kept. A line gives the file's path from the project folder, whether this version still ships it, and the two ways to settle it. To take tmb's version back, delete the file and run `tmb init` again. To keep it as yours, delete tmb's marker line; tmb then never touches the file again. A run with no edited file deletes the log. The record keeps nothing of it: the file on disk is the truth.
+
+- **Init.** It writes everything else, then exits 1 while the log names any file. Its last line names the log and says the planner reads it and asks the Human.
+- **The session start.** The refresh never fails for an edited file and does not count it as a change. While the log names any file, the session start adds one line naming them and the log, or, from five files on, how many. The planner reads it and asks the Human.
+
+- **Example.** The Human tunes the worker's prompt in its role file. The next update leaves the file and logs it, the session start names it, and the health check says it differs from this version's.
+- **Edge case 1.** A settings file holds the Human's entries and tmb's. tmb changes only its own entries.
+- **Edge case 2.** A file under an earlier marker, written before init kept edits or by `tmb setup`, still counts as tmb's.
+
+The skill files tmb ships follow the same table; a skill whose SKILL.md is kept as edited keeps its reference files as they are. Planned (trustmybot/tmb#437, trustmybot/tmb#112): the created agents' files, and the skill and published extension files the Human approves one by one ([4_EXTENDING.md](flows-4_EXTENDING)).
+
+**On the machine.** tmb is one program for every project, so two things live outside any project. Each channel's program has its own, and one never touches another's.
+
+| Where | Holds |
+|---|---|
+| The user's program folder | The program, under its channel's name. The installer adds the folder to PATH unless told not to. |
+| The program's state folder | Kept builds, the time of the last look for an update, a marker per running session, the person's feedback setting, drafts of bug reports and the last error |
+
+- **Edge case 2.** Nothing is deleted by itself. An old build goes only on the Human's yes ([1_INSTALL.md](flows-1_INSTALL#upgrade)).
+- **Edge case 3.** Scratch files go to the system's temp folder and are removed when the step ends.
+
+### Tests never touch the live record
+
+**A test works on scratch state and a project of its own, never the person's.**
+
+- **Example 1.** Machine-wide state is swapped before any test runs. Every tmb a test starts, in its own process or as a child, keeps its state in a scratch folder. The feedback program is off for them.
+- **Example 2.** Each test works in a project of its own. A fixture is copied into a fresh repo in a temp folder, removed on exit. The record is found only in a folder or above it, so a temp folder never reaches a real one.
+- **Example 3.** A test run started inside a tmb project cannot reach its record. The test preload sets `TMB_TEST=1`, and under it the record is looked for only in the folder given, never in its parents (trustmybot/tmb#444).
+- **Edge case.** A past run left rows behind. An agent never deletes them: `tmb doctor` shows what it finds, and the Human decides.
+
+### Enforcement
+
+**Tests hold each rule, and two lints run with them.**
+
+- **The tests.** A damaged, empty or newer record denies. Init and remove leave the Human's entries alone, and remove takes out exactly what init added. A program updates only itself and keeps its own state. An action of the Human's own rows is refused without a terminal, and every action is refused to a role that does not hold it.
+- **The lints.** The engine never names a host outside its adapter, and every test's machine-wide state is a scratch folder.

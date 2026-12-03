@@ -1,0 +1,270 @@
+> Generated from [docs/flows/1_INSTALL.md](https://github.com/trustmybot/tmb/blob/dev/docs/flows/1_INSTALL.md). Edit it there: a change made on the wiki is overwritten.
+
+# Install, upgrade and session start
+
+Flows 1.1, 1.2 and 5.1 of [FLOWS.md](flows-FLOWS), in the order they happen: tmb gets onto a machine and into a project, each session starts from the record, updates land, and the Human finds what broke. The commands to type are in the [reference](reference).
+
+```mermaid
+flowchart TD
+    A["Human runs the installer script"] --> B{"Download matches its checksum?"}
+    B -- no --> X1["Nothing is installed"]
+    B -- yes --> C["Program lands under its channel's name"]
+    C --> D["Human runs init in the project"]
+    D --> E{"Claude Code installed?"}
+    E -- no --> X2["Init stops and changes nothing"]
+    E -- yes --> F["Record created, Claude Code wired, push hook added, code graph indexed"]
+    F -- "Human opens Claude Code in the project" --> H["Session start: the role and the open work"]
+    H --> I{"Record readable?"}
+    I -- no --> X3["The session goes on; the gates deny until it is fixed"]
+    I -- yes --> J{"Settings empty?"}
+    J -- yes --> K["2.1 First contact"]
+    J -- no --> L["Normal planner turn"]
+```
+
+## Install: one program, three channels
+
+**tmb is one compiled program per platform, installed by the installer script.** It is not a plugin of Claude Code, and the script is the only supported way to install it.
+
+- **Example 1.** The program holds the engine, the command line, the tool server, the dashboard's pages and the Claude Code adapter. Nothing else is installed first: no Node, no package install.
+- **Example 2.** The script needs no login. It checks the download against the published checksums and refuses on a mismatch.
+- **Example 3.** One program serves the whole machine. Only the record and the Claude Code wiring are per project.
+- **Edge case 1.** The packaging test comes first: one compiled file must run on all three platforms with no network, open the record, parse code and answer a tool call from Claude Code.
+
+**Each channel is its own program.** A program updates only from its own channel and keeps its machine-wide state in a folder of its own name. Channels live side by side, and one never swaps another.
+
+| Channel | Program | Holds |
+|---|---|---|
+| stable | `tmb` | Releases, tagged `vX.Y.Z`. |
+| rc | `tmb-rc` | Release candidates, tagged `vX.Y.Z-rc.N`. |
+| dev | `tmb-dev` | Every merge to the base branch, as one rolling prerelease. |
+| one release | `tmb-<version>` | One rc or stable release. It never updates itself. |
+| no channel | `tmb-local` | A branch built on this machine, never published: no installer makes it. It never updates itself. How to build it is in [Testing a branch on your machine](contributing#testing-a-branch-on-your-machine). |
+
+- **Example 1.** `TMB_CHANNEL` picks the channel at install.
+- **Example 2.** `TMB_INSTALL_VERSION` pins one release.
+- **Edge case 2.** A version names its channel: `X.Y.Z-dev.N`, `X.Y.Z-rc.N` or `X.Y.Z`. A `tmb` whose version names dev or rc follows that channel.
+
+**A project runs the program that initialised it.** Claude Code's events, the tool server and git's push hook all call that program.
+
+- **Example 1.** Every printed command names the running program. A project set up by `tmb-dev` is told to run `tmb-dev init`.
+- **Example 2.** A test builds tmb as `tmb-dev` and fails on any printed `tmb <command>`.
+- **Edge case 3.** Running another program's `init` moves the project, in either direction, whenever that program can read the record. The record keeps every move.
+
+**Releases are plain downloads** from one public repo, separate from the source repo. What publishes each channel is in [RELEASE.md](contributing-RELEASE).
+
+- **Example.** The source repo's README offers stable only. It links to the release repo for rc and dev.
+
+## Operating systems
+
+**tmb runs on macOS, Linux and Windows.** After each release, CI runs the published installer on all three.
+
+| OS | Builds | Installer | Notes |
+|---|---|---|---|
+| macOS | arm64, x64 | `install.sh` | Signed ad hoc |
+| Linux | x64, arm64 | `install.sh` | |
+| Windows | x64, native | `install.ps1` | git's hooks run under Git for Windows' own sh |
+
+- **Example.** Offline, the engine, the record, the code graph and the dashboard still work. Whether the agents run offline depends on Claude Code and its models.
+- **Edge case: macOS signing.** Homebrew marks its downloads as quarantined, and macOS refuses to run a quarantined program that is only signed ad hoc. So a Homebrew install on macOS installs, then does not run. The installer script works because curl does not quarantine. It is the only route on macOS, and the tap says so.
+- **Planned (trustmybot/tmb#91).** The release workflow signs the macOS files with a Developer ID and has Apple notarize them.
+
+## Package managers
+
+**Package managers are added beside the installer scripts, and tmb keeps its own updater on every route.**
+
+| Where | Route | Channels |
+|---|---|---|
+| macOS and Linux | tmb's own Homebrew tap, as a cask. On macOS it waits for notarization. | `tmb`, `tmb@rc` and `tmb@dev` |
+| Windows | tmb's own Scoop bucket, then winget's community list | Scoop: `tmb`, `tmb-rc` and `tmb-dev`. winget: one package per channel. |
+| Linux without Homebrew | The installer script | |
+
+- **Example 1.** The cask sets `auto_updates`, and the winget package refuses winget's own upgrade. tmb's updater does the updating.
+- **Example 2.** A manifest is a template in the source repo. A release fills in its version and checksums, then pushes the cask to the tap and the Scoop manifest to the bucket. The winget manifests are kept with the workflow run, for a submission.
+- **Example 3.** Homebrew gets a cask, not a formula. A formula would not avoid the macOS quarantine, and Homebrew allows no formula name such as `tmb@dev`.
+- **Edge case.** A release that is not the newest on its channel leaves the tap and the bucket alone.
+- **Planned (trustmybot/tmb#91).** The Human creates the tap, the bucket and their token, and submits to winget. While any of them is missing, the publishing step skips and the release still succeeds.
+
+## What init writes
+
+**`tmb init` prepares a project and asks nothing** ([2_ONBOARD.md](flows-2_ONBOARD#init-asks-nothing)). It finds Claude Code and has the adapter wire tmb in ([ADAPTERS.md](architecture-ADAPTERS)).
+
+| Init writes | Where |
+|---|---|
+| The record and one code graph per repo | `.tmb/` |
+| Claude Code's project files | The project |
+| git's pre-push hook | Each repo tmb works in |
+| Ignore lines | `.gitignore` |
+
+The limits on each are in [ENGINE.md](architecture-ENGINE).
+
+- **Example 1.** Init leaves the settings empty. It ends by saying so and how they get filled ([2_ONBOARD.md](flows-2_ONBOARD)).
+- **Example 2.** Claude Code is not installed. Init stops, says it needs Claude Code and changes nothing.
+- **Example 3.** Init installs git's pre-push hook; session start does not. A repo marked exempt gets none, and a hook that is another tool's is kept ([3_GIT.md](flows-3_GIT)).
+- **Example 4.** A tmb file you edited is in the way. Init keeps it, writes everything else and names it in `.tmb/init-conflicts.log` with how to settle it, then exits 1. Its last line names the log; the planner reads it and asks you. The session start names the file too, while the log holds it ([ENGINE.md](architecture-ENGINE#a-file-tmb-wrote-at-an-update)).
+- **Edge case.** Run again, init replaces only what tmb wrote. It takes out what this version does not wire: role files for roles it does not have, and hooks under an event it does not use. The Human's own entries stay. Files marked as written by `tmb setup` count as tmb's. A file of tmb's that the Human edited is kept, init says so and exits 1 with the log, and the session start names it ([ENGINE.md](architecture-ENGINE#a-file-tmb-wrote-at-an-update)).
+
+## Session start
+
+**The role comes from the engine, every time.** Claude Code raises its session start event. The engine answers with the role, the open work from the record and the project's layout from the code graph. It answers in two texts, the role and then the project's state, because Claude Code caps how much one answer may add. The role is never cut; the state is cut to fit.
+
+- **Example 1.** Claude Code raises the event again on resume, clear or compaction. It gets the same answer, so a session resumes from the record and needs nothing from the conversation before it.
+- **Example 2.** The settings are not set. The session start lists them and what tmb found, and the planner's onboarding skill takes it from there: first contact ([2_ONBOARD.md](flows-2_ONBOARD)).
+- **Edge case.** The engine cannot read the record. A session start never fails and never blocks: it gives the role and one line naming the problem, and the gates deny until it is fixed ([ENGINE.md](architecture-ENGINE#gates-fail-closed)).
+
+What else a session start does:
+
+| Rule | Detail |
+|---|---|
+| Which record | The nearest record in the session's folder or a folder above it. |
+| The remote first | Before the state is read, tmb reads what changed on the remote, so the open work is fresh ([TRAJECTORY.md](architecture-TRAJECTORY#when-the-syncer-runs)). It waits a few seconds at most: a slow or unreachable remote leaves the record as it is, and the start goes on. The role's text never waits for it. |
+| One line per finding | The engine states, in one line each: a host-file refresh, what `tmb doctor` would find ("N things need a look"), each pull request that ended since the last session, and a repo whose push gate is off. It runs only doctor's quick checks, asks git and not GitHub, and says nothing when there is nothing to say. Each line is a fact; the planner's role says to tell the Human in one line, or to name it in its answer in an unattended run. |
+| Open tasks | For each task in progress, in review, approved or failed, one line when something changed since its newest run: the base moved, its worktree or branch is gone, or tmb's version or the branching strategy changed. Each line says what the planner may do. At most 5 lines, then "and N more: tmb doctor", which gives them all. It reads only ([3_TASKS.md](flows-3_TASKS#debugging-a-stuck-task)). |
+| It tidies | With no task in progress, and no task in review without a pull request yet (a task on its own branch waiting on its open pull request does not hold it back), tmb tries again to remove the worktrees that done and abandoned tasks kept. |
+| Unattended runs | A run with no one to answer is told so first; what the planner does then is in its role ([ENGINE.md](architecture-ENGINE#unattended-mode)). |
+| Claude Code's own instruction file | tmb never writes it. |
+
+## Upgrade
+
+**An install follows one channel and updates itself. A running session keeps the build it started with, and a project with a task open stays on that build,** so a task never meets a new build half way.
+
+```mermaid
+flowchart TD
+    A["Session start"] --> B{"Looked within the hour, or updates off?"}
+    B -- yes --> R["Run the installed build"]
+    B -- no --> C["Look for a newer build on the channel, in the background"]
+    C --> D{"Newer build that matches its checksum?"}
+    D -- "no, or no network" --> R
+    D -- yes --> E["Keep it"]
+    E --> F["Installed at a session's end, or by the update command"]
+    F --> G{"A session still running in a project?"}
+    G -- no --> K["The next open of the record upgrades it"]
+    G -- yes --> T{"A task open there?"}
+    T -- yes --> H["That session and its project keep their build"]
+    T -- no --> P["The session keeps its build; every other tmb call there runs the new build"]
+    H --> I{"Its next tool call, with no task open?"}
+    P --> I
+    I -- no --> H
+    I -- yes --> J["Its tool server moves to the new build and says so"]
+    J --> K
+    K --> L{"Next session start: no task open?"}
+    L -- yes --> M["Init's wiring is redone; Claude Code reads it from the session after"]
+    L -- no --> N["Waits, and says so"]
+```
+
+### An update installs at once
+
+**An update installs at a session's end or on `tmb update`, whatever is running.**
+
+- **Example 1.** `tmb update --check` only looks. `TMB_NO_UPDATE=1` turns updates off.
+- **Example 2.** `tmb --version` prints the program's name, its version, its source commit and its channel. In a project that stays on an older build it prints that build's line, then one line more: the installed build, and that the project waits for its open task to close.
+- **Edge case 1.** A tmb run from source never updates itself.
+- **Edge case 2.** tmb never deletes an old build by itself. It says how many old builds no session uses and their size. `tmb doctor` lists them and deletes them on the Human's yes.
+
+### A running session keeps its build
+
+**A running session stays on its build, and so does its project while a task is open there.** Every tmb call there then runs that build: Claude Code's events, the tool server, git's push hook, a command the Human types. The record keeps its shape and the host files stay as they are until the session moves.
+
+- **Example 1.** The session has no task open. Every other tmb call in its project runs the new build at once, so `tmb --version` there shows the update. At its next tool call the session's tool server moves to the new build by itself, says so, and keeps its conversation.
+- **Example 2.** A task is open. The session and its project stay on its build. `tmb update` names each session still on an old build, with its folder, title and start time, and why it waits; several that wait alike in one folder are counted in one line.
+- **Edge case 1.** The move fails. The session keeps its build and says how to reconnect the tool server in Claude Code.
+- **Edge case 2.** tmb cannot read the project's record to see whether a task is open. The project stays on the session's build, as with a task open. A project with no record has no task, and runs the new build.
+- **Edge case 3.** Several sessions run in one project and one of them moves. The project runs the new build from then on, since the moved session may have upgraded the record; each other session moves at its own next tool call.
+
+### The record follows the program
+
+**A newer tmb that opens a record upgrades it by itself.** It runs every pending step in one transaction, so the record is never left between versions.
+
+- **Example.** tmb takes no backup before an upgrade.
+- **Edge case.** An older tmb refuses a record that a newer one reshaped. It names the program that wrote it and the command that moves on, never a version number. Such a project never holds this tmb's update back.
+
+### The host files follow at a session start
+
+**When another version of the same program last wired the project, a session start redoes init's wiring:** Claude Code's project files and git's push hook. The wiring names the program; the record keeps the version that last wired it.
+
+- **Example 1.** The refresh changes only what tmb wrote. It asks nothing and changes no setting.
+- **Example 2.** An older version refreshes as a newer one does, so the files match the program that runs.
+- **Example 3.** The record keeps each refresh as a change of the program tie: the program, from which version to which, and what changed.
+- **Edge case 1.** A task is open. The refresh waits; it never runs while a task is open.
+- **Edge case 2.** The project's wiring calls another channel's program. The refresh does not run: moving a project stays the Human's `init`.
+- **Edge case 3.** A refresh fails. It never stops the session: the line says what failed and names `init`.
+
+### Switch channels
+
+**To switch, install the other channel's program and run its `init` in the project.**
+
+- **Example.** The record is per project, so the data carries over.
+
+## Uninstall
+
+**`tmb remove <project-name>` undoes what init added and leaves the Human's own settings alone.** It runs inside the project, takes the name of the project's home folder, and runs only on a terminal, after a typed yes. `tmb purge <project-name>` does the same, then deletes the record for good ([reference](reference#remove)).
+
+After `tmb remove`, three things stay:
+
+- the record, which is the Human's data;
+- the lines init added to `.gitignore`;
+- the repo from `git init` in a folder that had none.
+
+## Bug reports
+
+**Nothing is sent by itself, on any channel: the Human says yes to each report.** This is flow 5.1. How to use it is in the [reference](reference#report-a-bug-in-tmb).
+
+```mermaid
+flowchart TD
+    A["tmb itself breaks, or the Human runs the feedback command"] --> B{"Feedback program on?"}
+    B -- "no, and the planner would offer" --> Z["No report offered"]
+    B -- "yes, or the Human's own command" --> C["Draft from the repo's bug form, cleaned of paths and secrets"]
+    C --> S["Search the record's earlier reports and the repo's open issues for the same failure"]
+    S --> D["Human reads the whole report and any matches"]
+    D --> M{"Add to a match?"}
+    M -- yes --> J{"GitHub's CLI signed in?"}
+    J -- yes --> K["tmb comments on the match from the Human's account"]
+    J -- no --> L["The match opens; the Human adds to it"]
+    K --> I3["The record keeps the choice and the match's link"]
+    L --> I3
+    M -- "no, a new report" --> E{"Yes?"}
+    E -- no --> Z2["Nothing is sent"]
+    E -- yes --> F{"GitHub's CLI signed in?"}
+    F -- yes --> G["tmb files the issue from the Human's account"]
+    F -- no --> H["The bug form opens filled in; the Human submits"]
+    G --> I["The record keeps the report and its link"]
+    H --> I2["The record keeps that a form was opened"]
+```
+
+| Rule | Detail |
+|---|---|
+| Who is offered a report | The feedback program is on by default on dev and rc. On stable tmb asks at the first run, and the question is settled only when the person answers. The setting belongs to the person: it is kept with the machine-wide state of each channel's program. |
+| Where a report goes | A public issue on the source repo, from the user's own GitHub account. |
+| What a report follows | The repo's bug form as it stands on the default branch, so the version, the labels and the questions are always current ([contributing](contributing#issues)). |
+| What a report never holds | Source code, file contents, prompts, agent messages or environment variables. |
+| Earlier or matching reports | Before a report is offered, tmb looks for the same failure: the same tool or command and the same first line of the error, ignoring case and whitespace. It looks in the record's earlier reports, and, with GitHub's CLI signed in, in up to 5 open issues on the repo that GitHub's search finds for that line. The search sends only that line, cleaned like the report. The Human can add the report to a match instead of sending a new one, and the record keeps that choice so the next search finds it. |
+
+- **Example 1.** GitHub's CLI is signed in. tmb files the issue, and the record keeps the report and its link.
+- **Example 2.** A link to a filled-in form is kept under 7,500 characters. A longer report is saved to a file to attach.
+- **Example 3.** With no network, the draft uses a built-in copy of the form. The build takes that copy from the same form file.
+- **Edge case 1.** GitHub drops the labels and the issue type of an issue filed through its API by someone who cannot write to the repo. So a report filed through the CLI carries one hidden line, `<!-- tmb-feedback form=bug.yml -->`, and a workflow on the repo adds that form's labels. Labels come from the form on both routes. The type `Bug` the CLI sends lands only when the sender can write to the repo; an outsider's report arrives with no type.
+- **Edge case 2.** For an opened form, the record cannot know whether the user pressed submit.
+- **Example 4.** `task_close` crashes with the same first line of the error as a report filed last week. The draft lists that issue as a match. The Human adds to it, and tmb comments the report's details on it instead of filing a second issue. Without GitHub's CLI, the issue opens for the Human to add to.
+- **Edge case 3.** A search that fails or cannot run never blocks a new report. With GitHub's CLI missing, signed out or refused, or a report that names no error, the draft says which search was skipped and why. The Human can still send a new report.
+
+## Debugging
+
+**`tmb doctor` checks the machine and the project and names the fix for each finding.** It only reads; `--fix` asks before each change.
+
+- **Example 1.** The record is broken. Every check that does not need the record still runs, and the others say why they were skipped.
+- **Example 2.** Leftovers. Doctor lists what tmb left on disk: old builds no session uses, entries of ended sessions, and worktrees and branches of closed and abandoned tasks. `--fix` removes each on the Human's yes.
+- **Edge case 1.** Doctor never touches a file tmb did not write, and deletes nothing without the Human's yes. A worktree holding work nobody committed stays. A tracked repo file is deleted through a task, like any other change.
+- **Edge case 2.** A check that fails by itself looks like tmb's own bug. Its line says so and names the bug report command.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `tmb: command not found` after install | The install folder is not on PATH in this terminal | Open a new terminal, or add the line the installer printed |
+| `tmb init` stops and says it needs Claude Code | Claude Code is not installed | Install it |
+| No role, tools or events in a session | Init has not run here, the session started before init, or the worktree is one the host files do not wire | `tmb init`, then start a new session; `tmb doctor` lists unwired worktrees |
+| Writes and agent starts denied: `tmb cannot read the project's record, so it allows nothing` | The record is damaged, empty, or not a tmb database | `tmb doctor --fix` repairs it on a yes and keeps the damaged file beside it |
+| `has schema version N, made by a newer tmb` | Another program, or a newer build, reshaped the record | Run the program the message names, or `tmb update` |
+| `task_start` is refused: no branching strategy | None is set yet | Ask the planner to set the one it recommends, or set `branching_strategy` in `.tmb/config.toml` |
+| Session start says the push gate is off in a repo | The repo's pre-push hook is another tool's, or the record names none of the folder's repos | `tmb init --add-push-gate`; or `tmb init` again in the project folder |
+| Host files are still an older version's | A task is open, so the refresh waits | Close or abandon the task; the next session start refreshes |
+| A session stays on an old build | A task is open in its project, or the move failed | `tmb update` says which and why; reconnect the tool server as the session says (`/mcp`, then Reconnect on tmb) |
+| A Homebrew install on macOS does not run | The build is not notarized | Use the installer script |
+| A tmb check fails by itself | It looks like tmb's own bug | `tmb feedback` drafts a report |

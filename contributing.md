@@ -1,0 +1,123 @@
+> Generated from [docs/contributing/README.md](https://github.com/trustmybot/tmb/blob/dev/docs/contributing/README.md). Edit it there: a change made on the wiki is overwritten.
+
+# Contributing
+
+How work on this repo is done. Read this page first, then the page for the job at hand.
+
+```mermaid
+flowchart LR
+    I["Issue, through a form"] --> D["Docs first"]
+    D --> B["Branch from dev"]
+    B --> P["Pull request: fast CI"]
+    P -->|"squash merge"| DEV["dev"]
+    DEV --> R["Dev build, then rc and stable by tag"]
+```
+
+| Page | Holds |
+|---|---|
+| [RELEASE.md](contributing-RELEASE) | The dev, rc and stable channels, and how a release is cut |
+| [LABELS.md](contributing-LABELS) | The issue labels and the rule for them |
+| [ENUMS.md](contributing-ENUMS) | Every set of allowed values in the record, the code graph and the code |
+| [`TRAJECTORY.md`](architecture-TRAJECTORY#details-schema), [`CODE_GRAPH.md`](architecture-CODE_GRAPH#schema) | The tables of the record and the code graph |
+| [`CONFIG.md`](architecture-CONFIG) | The settings keys |
+
+## Issues
+
+**An issue is opened through a form, and the forms are the one place the rules for a report live.** The forms are in `.github/ISSUE_TEMPLATE`: bug report, feature request, improvement and research.
+
+- **Example 1.** A reporter fills in the bug form. The form sets the issue type and adds `status/needs-triage`, because someone who cannot write to the repo cannot add labels. It asks for what `tmb --version` prints, which names the channel too.
+- **Example 2.** A maintainer finishes the labels by the rule in [LABELS.md](contributing-LABELS): sets the Priority field and the `area/` label, then removes `status/needs-triage` and sets the milestone. The area the reporter picked in the form is a guess.
+- **Example 3.** `tmb feedback` fills in the bug form as it stands on the default branch, so a change to the form changes what tmb reports. A workflow, `.github/workflows/feedback-labels.yml`, adds the form's labels to a report that `tmb feedback` filed through GitHub's CLI.
+- **Edge case.** A form is edited. `tmb feedback` fills fields by their `id`, so a field may be added or removed, but one that stays keeps its `id`.
+- **Not an issue.** A security problem: see `SECURITY.md` at the root.
+
+## Docs first
+
+**The docs are the ground truth, and code follows them.**
+
+- **Example 1.** A change in behaviour starts with a change to the design page.
+- **Example 2.** The docs site is built from `docs/` on every merge to `dev`, by `.github/workflows/docs.yml`. Nothing is edited on the site: `docs/` is the one source.
+- **Edge case.** The docs and the code disagree. The disagreement goes to the Human before either side is changed ([docs/README.md](Home#when-two-things-disagree)).
+
+## The wiki mirror
+
+**The repo's GitHub wiki is a read-only copy of `docs/`, rebuilt on every push to `dev` that changes `docs/`. `docs/` stays the only place to edit** (trustmybot/tmb#304).
+
+- **Example 1.** A docs pull request merges to `dev`. `.github/workflows/wiki.yml` runs `bun scripts/wiki.ts`, which writes one page per file, and pushes the pages to the wiki with no manual step. A page is named by its path under `docs/`, `/` turned to `-`: `docs/architecture/ENGINE.md` is `architecture-ENGINE`, `docs/README.md` is `Home`, and a folder's `README.md` takes the folder's name, so this page is `contributing`.
+- **Example 2.** Each wiki page opens with a line saying it is generated, with a link to its file in `docs/`. A link between docs pages points to the wiki page; a link out of `docs/` points to the file on GitHub. The sidebar lists the pages by folder.
+- **Edge case 1.** Someone edits a wiki page. The next run replaces it with the page built from `docs/`, so the edit is lost: make it in `docs/` instead.
+- **Edge case 2.** The wiki is off. The run fails at its clone step until the Human turns the wiki on in the repo's settings and creates its first page; the next push to `dev` that changes `docs/`, or a run started by hand from the Actions tab, then fills it.
+
+## Branches
+
+**Every change reaches `dev` through a pull request.**
+
+- **Example 1.** `dev` is the base branch and the default. A pull request targets it.
+- **Example 2.** `main` holds releases only.
+- **Edge case.** A release is a tag, not a branch. Release tags start with `v` ([RELEASE.md](contributing-RELEASE)).
+
+## Code structure
+
+**The folder tree explains the system: one folder per job, one entry point into each, and imports that point one way.**
+
+- **Example 1.** A folder is named for what it does, such as `src/cli/commands/`, and holds an `index.ts`, its entry point. Code outside the folder imports only that entry point, the way Python imports a package's `__init__.py`.
+- **Example 2.** Imports point one way, with no cycles. `.dependency-cruiser.json` holds the rules, and CI fails a pull request that breaks one.
+- **Example 3.** A file over 300 lines is split by job, each part in its own file in the same folder. Review holds this; no check does yet.
+- **Edge case.** A class only where state and behaviour belong together, or where one contract has several implementations. Everything else is a function.
+
+## Commits and pull requests
+
+**Commit subjects follow Conventional Commits with a type emoji in front, and pull requests are squash-merged.**
+
+| Emoji | Type |
+|---|---|
+| 🐛 | bug |
+| ✨ | feature |
+| ⚡ | improvement |
+| 📝 | docs |
+| 🔧 | chore |
+| ✅ | test |
+| 🔬 | research |
+
+- **Example.** A pull request with five commits lands on `dev` as one commit.
+- **Language.** Everything in the repo, its issues and its pull requests is written in English.
+
+## CI
+
+**A pull request runs only the fast Linux jobs, so CI never slows a parallel session down. The heavy jobs run later.**
+
+| When | What runs |
+|---|---|
+| A pull request, or a push to `dev` | `test` (typecheck, the component boundary lint, `bun test` and the link lint) and `chain` (the whole chain in a container, without its model steps, trustmybot/tmb#260). `test` is the one required check. |
+| After each merge to `dev` | The dev channel's build. It does not block a pull request ([RELEASE.md](contributing-RELEASE)). |
+| A version tag | The heavy jobs. They do not block a pull request ([RELEASE.md](contributing-RELEASE)). |
+
+- **Example 1.** A docs pull request runs `test` and `chain` on Linux, and merges once `test` is green.
+- **Example 2.** A change breaks macOS or Windows. The break shows up in the dev build or at the rc tag, not on the pull request. That is the trade-off taken for speed. `packaging-probe` can also be run by hand from the Actions tab.
+- **Edge case.** A pull request changes the install smoke test itself. `install-smoke` runs on it: the one exception.
+- **Before an rc.** An rc is tagged only after the whole chain passes on a maintainer's own machine. [RELEASE.md](contributing-RELEASE) holds the rule and the steps.
+
+## Testing a branch on your machine
+
+**A branch is tried in a real session before it is pushed, with a program of its own, `tmb-local`.** `tmb-local` is a program, not a channel: it is built on this machine and never published, so no installer or release makes it ([RELEASE.md](contributing-RELEASE)).
+
+```mermaid
+flowchart LR
+    B["A local branch"] --> L["Build and install tmb-local"]
+    L --> I["tmb-local init in a test project"]
+    I --> S["A real session runs the branch's build"]
+    S --> O["Another program's init moves the project back"]
+```
+
+Two commands, run in your checkout of the branch:
+
+| Command | What it does |
+|---|---|
+| `bun run build:local` | Compiles `dist/tmb-local` (`tmb-local.exe` on Windows) for this machine. |
+| `bun run install:local` | Builds it, then copies it to `~/.local/bin`, where the installers put programs. `--bin-dir <folder>` installs it elsewhere. It downloads and publishes nothing. |
+
+- **Example 1.** Its version names the commit: `X.Y.Z-local.<sha>`, with `.dirty` when the tree has uncommitted changes.
+- **Example 2.** `tmb-local init` ties a project to it. Another program's `init` moves the project back, as for any [channel switch](flows-1_INSTALL#switch-channels).
+- **Example 3.** It never updates itself, like a pinned version, and keeps its own state folder beside the other programs ([install](flows-1_INSTALL#install-one-program-three-channels)).
+- **Example 4.** `tmb doctor` names a project tied to it as tied to `tmb-local`, and lists a `tmb-local` on the PATH beside the other programs.
+- **Edge case 1.** There is one `tmb-local` per machine: a new build replaces it. A session that is running keeps the build it started with, since the new file is written beside the old one and renamed over it.

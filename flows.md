@@ -50,7 +50,7 @@ The decisions about the steps. The first column names the page that holds the de
 | [1_INSTALL](flows-1_INSTALL) | Platforms | macOS, Windows and Linux. |
 | [1_INSTALL](flows-1_INSTALL) | Install and updates | One-step install. Three channels: dev, rc and stable. Updates are pushed to each channel. |
 | [3_WORKFLOW](flows-3_WORKFLOW) | Branching strategies | Presets on six axes, one per repo. The planner applies the one it recommends from the repo; the Human may change it. |
-| [3_TASKS](flows-3_TASKS) | Sync with the remote | The remote's issues, comments, milestones and pull requests are read into the record, and a change to a mirrored issue goes to the remote first. Planned (trustmybot/tmb#70): pull request comments sorted into tasks. |
+| [3_TASKS](flows-3_TASKS) | Sync with the remote | The remote's issues, comments, milestones and pull requests are read into the record, and a change to a mirrored issue goes to the remote first. Pull request comments are named at session start and sorted into tasks. |
 | [4_EXTENDING](flows-4_EXTENDING) | Created agents | Planned (trustmybot/tmb#437). An agent a project creates is recorded and harnessed like the worker and the reviewer. |
 
 ## Glossary

@@ -8,7 +8,7 @@ What an agent loads, keeps and writes back, and what each costs. Any change that
 
 | Tier | Like a computer's | In tmb | Cost |
 |---|---|---|---|
-| Cold | Disk | The record ([TRAJECTORY.md](architecture-TRAJECTORY)) and the code graph ([CODE_GRAPH.md](architecture-CODE_GRAPH)) | Paid once per load |
+| Cold | Disk | The record ([TRAJECTORY.md](architecture-TRAJECTORY)) and the code graph ([CODE_GRAPH.md](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md)) | Paid once per load |
 | Hot | RAM | The session's context | Paid on every call while it stays |
 | Pinned | Kernel | The role prompt and the descriptions of tmb's tools | Paid on every call, never dropped |
 
@@ -90,7 +90,7 @@ The roles are in [ROLES.md](architecture-ROLES).
 | An agent asks about | It uses | Details |
 |---|---|---|
 | The work: issues, notes, decisions | Ranked word search over the record | [TRAJECTORY.md](architecture-TRAJECTORY#search) |
-| The code | The code graph: find by name, path or words, then follow callers and tests | [CODE_GRAPH.md](architecture-CODE_GRAPH) |
+| The code | The code graph: find by name, path or words, then follow callers and tests | [CODE_GRAPH.md](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md) |
 
 - **Example.** No hit. The agent asks again with other words before it reads files by hand.
 - **Edge case.** Search by meaning is added only if measured misses show that words and the graph do not find what is there.

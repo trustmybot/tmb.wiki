@@ -24,7 +24,6 @@ flowchart LR
 |---|---|---|
 | 1. Install | [1_INSTALL.md](flows-1_INSTALL) | Install, channels, updates, session start, removal, the health check, bug reports |
 | 2. Cold start | [2_ONBOARD.md](flows-2_ONBOARD) | First contact: what it asks, what it records, and a repo's checks |
-| 2. Cold start | [2_CODE_GRAPH.md](flows-2_CODE_GRAPH) | Building and refreshing the code graph |
 | 3. Agent task handling | [3_TASKS.md](flows-3_TASKS) | A task from ask to merge, who owns each check, the gates, retries, a stuck task |
 | 3. Agent task handling | [3_WORKFLOW.md](flows-3_WORKFLOW) | Branching strategies: a feature branch per topic, or a branch per task |
 | 3. Agent task handling | [3_GIT.md](flows-3_GIT) | Where the work sits in git at each step, and in which repo |
@@ -61,7 +60,7 @@ The words for the steps. The first column names the page a word comes from. The 
 |---|---|---|
 | [2_ONBOARD](flows-2_ONBOARD) | Init (`tmb init`) | Preparing a project folder for tmb. It asks nothing. |
 | [2_ONBOARD](flows-2_ONBOARD) | Onboard | Setting tmb's settings for a project. The planner onboards it at the first session with the settings not set, following its onboarding skill and tmb's settings tools; the Human can also edit `.tmb/config.toml`. |
-| [2_CODE_GRAPH](flows-2_CODE_GRAPH) | Index (`tmb index`) | Building the code graph. |
+| [code-graph](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md) | Index (`tmb index`) | Building the code graph. |
 | [3_TASKS](flows-3_TASKS) | Task | One change that one agent can finish in one run, with its spec. |
 | [3_TASKS](flows-3_TASKS) | Docs task | A task that changes only docs or prompts. The planner writes it. |
 | [3_TASKS](flows-3_TASKS) | Start a task | The engine cuts the task's branch and worktree, so a worker can be started on it. |

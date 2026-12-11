@@ -18,7 +18,7 @@ flowchart LR
 | [RELEASE.md](contributing-RELEASE) | The dev, rc and stable channels, and how a release is cut |
 | [LABELS.md](contributing-LABELS) | The issue labels and the rule for them |
 | [ENUMS.md](contributing-ENUMS) | Every set of allowed values in the record, the code graph and the code |
-| [`TRAJECTORY.md`](architecture-TRAJECTORY#details-schema), [`CODE_GRAPH.md`](architecture-CODE_GRAPH#schema) | The tables of the record and the code graph |
+| [`TRAJECTORY.md`](architecture-TRAJECTORY#details-schema), [`CODE_GRAPH.md`](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md#schema) | The tables of the record and the code graph |
 | [`CONFIG.md`](architecture-CONFIG) | The settings keys |
 
 ## Issues

@@ -6,7 +6,6 @@
 
 - [Architecture](architecture)
 - [The host adapter](architecture-ADAPTERS)
-- [Code graph](architecture-CODE_GRAPH)
 - [The command plan](architecture-COMMAND_PLAN)
 - [Configuration](architecture-CONFIG)
 - [The engine](architecture-ENGINE)
@@ -28,7 +27,6 @@
 
 - [tmb flows](flows)
 - [Install, upgrade and session start](flows-1_INSTALL)
-- [Code graph: build and refresh](flows-2_CODE_GRAPH)
 - [First contact](flows-2_ONBOARD)
 - [Git workflow](flows-3_GIT)
 - [Agent task handling](flows-3_TASKS)

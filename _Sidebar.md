@@ -34,6 +34,10 @@
 - [Extending the team](flows-4_EXTENDING)
 - [The list of tmb's flows](flows-FLOWS)
 
+**models**
+
+- [The docs' vocabulary](models-vocabulary)
+
 **prompt-engineering**
 
 - [Prompt engineering](prompt-engineering)

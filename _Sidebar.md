@@ -11,6 +11,7 @@
 - [The engine](architecture-ENGINE)
 - [Issues: fields and labels](architecture-ISSUES)
 - [Memory model](architecture-MEMORY)
+- [Paper review](architecture-PAPER_REVIEW)
 - [Permissions](architecture-PERMISSIONS)
 - [Design principles](architecture-PRINCIPLES)
 - [Agent roles](architecture-ROLES)

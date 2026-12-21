@@ -84,6 +84,7 @@ tmb is set up for Claude Code. Next:
 | `tmb init` | Prepares the project: creates its record, wires the host, adds git's push hook and indexes the code graph. It leaves tmb's other settings empty. | None |
 | `tmb remove <project-name>` | Undoes what `tmb init` added ([Remove](#remove)). | Yes, a typed yes |
 | `tmb purge <project-name>` | Does what remove does, then deletes the record for good ([Remove](#remove)). | Yes, a typed yes |
+| `tmb uninstall` | Removes this program from the machine, with its state folder and kept builds; projects keep their wiring and record ([Remove tmb from the machine](#remove-tmb-from-the-machine)). | Yes, a typed yes |
 | `tmb role list` | Lists each role's permissions in this project. A role the project changed is marked, a granted permission with `+` and a revoked one with `-` ([Roles and their permissions](#roles-and-their-permissions)). | None |
 | `tmb role grant <role> <permission>`, `tmb role revoke <role> <permission>` | Gives a role a permission, or takes one away ([Roles and their permissions](#roles-and-their-permissions)). | Yes, a typed yes |
 | `tmb freeze --reason <text>` | Freezes all work in the project: every agent start whose role the host names (a worker's, a reviewer's, a created role's), `task_start`, `task_close`, `task_pr` and `feature_pr` are refused, each naming who froze, when and why, until `tmb unfreeze` ([Steps only you may take](#steps-only-you-may-take)). | Yes, a typed yes |
@@ -110,7 +111,7 @@ At the first session the planner fills the settings init left empty ([Onboarding
   | `--role <planner\|reviewer>` | The role this host's main agent takes in the project. Without it, a host keeps its stored role, and a new one is the planner. |
 - **It ends by printing the settings and the next steps:** the command that starts Claude Code in this folder and what to send first. The last line says which settings are still empty and how they get filled, or, with every setting stored, how to change them: ask the planner, or edit `.tmb/config.toml`. With no branching strategy stored, it says that none is set, that the planner applies one at the first session, and that no task starts until it is. The commands are coloured as in [Help and mistyped commands](#help-and-mistyped-commands).
 - **Run again, it replaces what an earlier tmb wrote** and takes out what this version no longer uses: tmb's role files for roles that no longer exist, and tmb's hooks under an event they no longer use. Your own entries stay.
-- **It keeps a tmb file you edited, and then exits 1.** It writes everything else, and `.tmb/init-conflicts.log` names each such file, one line each: its path, whether this version still ships it, and how to settle it. Delete the file and run `tmb init` again to take tmb's version back, or delete tmb's marker line to keep it as yours; tmb then never touches it. The last line names the log, which the planner reads and asks you about. The session start names the files too, while the log holds any. With no such file, init exits 0 and deletes the log ([ENGINE.md](architecture-ENGINE#a-file-tmb-wrote-at-an-update)).
+- **It keeps a tmb file you edited, and then exits 1.** It writes everything else, and `.tmb/init-conflicts.log` names each such file, one line each: its path, whether this version still ships it, and how to settle it. Delete the file and run `tmb init --host <host>` again (a plain `tmb init` skips a host already set up) to take tmb's version back, or delete tmb's marker line to keep it as yours; tmb then never touches it. The last line names the log, which the planner reads and asks you about. The session start names the files too, while the log holds any. With no such file, init exits 0 and deletes the log ([ENGINE.md](architecture-ENGINE#a-file-tmb-wrote-at-an-update)).
 
 ### One repo or a workspace of several
 
@@ -450,7 +451,23 @@ It keeps the record in `.tmb/`, because that is your data. It does not remove th
 
 **`tmb purge <project-name>` also deletes the record, for good.** It does what `tmb remove` does for every host, then deletes `.tmb/`. Its question says the record cannot be recovered: the history of every issue, task and review goes with it. If the removal fails, the record is kept.
 
-**Removing tmb from the machine** is Planned (trustmybot/tmb#498). Until then, delete the program from `~/.local/bin` (Windows: `%USERPROFILE%\.local\bin`) and its state folder ([Channels and updates](#channels-and-updates)).
+### Remove tmb from the machine
+
+```sh
+tmb uninstall
+```
+
+**`tmb uninstall` removes the program you run it with from the machine.** It deletes that program from `~/.local/bin` (Windows: `%USERPROFILE%\.local\bin`) and its state folder, which holds the code-graph copy and the kept builds ([Channels and updates](#channels-and-updates)). Nothing else is deleted. Each channel is its own program: `tmb-dev uninstall` removes tmb-dev.
+
+- **It lists first.** Before its question it prints each path it deletes. tmb keeps no list of the projects wired to the program, so it says how to undo one instead: run `tmb remove <project-name>` or `tmb purge <project-name>` in each project before you uninstall, as both need the program.
+- **It is yours alone.** It runs only on a terminal, once you type yes; anything else deletes nothing.
+- **It refuses a run from source,** where there is no installed program, and deletes nothing.
+- **A symlink is not what goes.** When you reach the program through a symlink, the file the symlink points to is deleted, and the symlink is left.
+- **It deletes only tmb's own state folder.** It refuses, before its question and deleting nothing, a state folder that is the root or home folder, that holds the program's own folder, or that holds anything tmb does not write there, which it names: a `TMB_STATE_DIR` pointed at a project, say. Paths are compared with symlinks resolved.
+- **It refuses while a running session uses a kept build,** naming each; end those sessions first. Run from a kept build itself, it refuses and says to run the installed program's uninstall.
+- **A failed delete is reported.** It deletes the program first, then the state folder. When one fails, it still does the other, lists what is left and why, and exits 1.
+- **On Windows** a running program cannot be deleted, so it is renamed aside in its folder and a hidden PowerShell deletes it once tmb exits. If PowerShell cannot start, the program is renamed back and reported as left.
+- **Projects keep their wiring and their record.** Package managers' installs are not removed (trustmybot/tmb#91).
 
 ## Tools
 
@@ -461,6 +478,11 @@ The agents work through tmb's tool server, registered as `tmb`. Each call is gat
 - A grant or revoke rewrites the agent files at once, through `team_role_change` or `tmb role grant` and `tmb role revoke`. A grant or revoke that changes nothing leaves them as they are.
 
 **Each tool carries two MCP annotations.** `readOnlyHint` is true for a tool that only reads. A read that records bookkeeping still counts, such as a code graph lookup recording a miss. `openWorldHint` is true for a tool that may reach GitHub, git's remote or a model, such as `feature_pr`, `task_close` (it pushes) or `issue_get` (it waits on a poll of the remote's issues).
+
+**tmb serves code-graph's read-only tools, and `code_graph_diff`.** code-graph's tools reach the agents as code-graph lists them, its annotations unchanged, each under `code_graph.read`. `code_graph_diff` is the one exception to the read-only rule: its `readOnlyHint` is false because it writes each side of a diff as a layer to code-graph's graph database, a cache, never the project's files. So the reviewer can call it. Edge cases:
+- tmb fills its `base` and `candidate`, so an agent types no commit id: with `feature`, where the feature branch leaves its base branch, the merge-base `feature_brief` reviews from, and its tip; with `task_id`, the task's base commit and its commit. A `base` or `candidate` the caller gives wins.
+- Both sides are always commits, so the diff never reads the main folder's working tree or index: `cached`, or a call that names neither a view nor both sides, is refused.
+- Known limit: code-graph keeps the diff layers in the repo's own `.code-graph/graph.db`, not in tmb's graph database, until [trustmybot/code-graph#65](https://github.com/trustmybot/code-graph/issues/65) is fixed. That folder ignores itself in git, so it never shows as a change.
 
 **A tool's name starts with the thing it acts on, in full words.** `issue_note` adds a note to an issue, and `code_graph_scope` reads the code graph. Edge cases:
 - A tool that only reads still takes its object's prefix: `run_list` lists runs and changes nothing.
@@ -478,7 +500,7 @@ The agents work through tmb's tool server, registered as `tmb`. Each call is gat
 | `rules_` | `rules_scan`, `rules_merge` |
 | `paper_` | `paper_scan`, `paper_evaluate` |
 | `team_` | `team_role_list`, `team_role_create`, `team_role_change`, `team_role_delete` |
-| `code_graph_` | `code_graph_map`, `code_graph_find`, `code_graph_symbol`, `code_graph_scope`, `code_graph_feedback`, `code_graph_area_list`, `code_graph_area_remove`, `code_graph_area_set`, `code_graph_concept_list`, `code_graph_concept_set`, `code_graph_database_list`, `code_graph_database_diagram`, `code_graph_database_remove`, `code_graph_database_set` |
+| `code_graph_` | `code_graph_map`, `code_graph_find`, `code_graph_symbol`, `code_graph_scope`, `code_graph_diff`, `code_graph_feedback`, `code_graph_area_list`, `code_graph_area_remove`, `code_graph_area_set`, `code_graph_concept_list`, `code_graph_concept_set`, `code_graph_database_list`, `code_graph_database_diagram`, `code_graph_database_remove`, `code_graph_database_set` |
 | `skill_` | `skill_eval`, `skill_eval_report` |
 | `feedback_` | `feedback_draft`, `feedback_send` |
 | `doc` | `doc`, one tool whose `action` is `add`, `update`, `retire` or `list` |
@@ -503,7 +525,7 @@ Each role holds the permissions in tmb's [permission table](architecture-PERMISS
 
 ## Steps only you may take
 
-Some commands are rows of yours in the [permission table](architecture-PERMISSIONS): `tmb feature waive`, `tmb task waive`, `tmb role grant`, `tmb role revoke`, `tmb issue publish`, with or without `--note`, `tmb skill install`, `tmb skill remove`, `tmb remove`, `tmb purge`, `tmb freeze` and `tmb unfreeze`. `tmb update` is not one. The planner may change the branching strategy through tmb's tools when you ask it to, but it never waives: tmb refuses an agent's waiver. The rule is in [ENGINE.md](architecture-ENGINE#ways-into-the-engine).
+Some commands are rows of yours in the [permission table](architecture-PERMISSIONS): `tmb feature waive`, `tmb task waive`, `tmb role grant`, `tmb role revoke`, `tmb issue publish`, with or without `--note`, `tmb skill install`, `tmb skill remove`, `tmb remove`, `tmb purge`, `tmb uninstall`, `tmb freeze` and `tmb unfreeze`. `tmb update` is not one. The planner may change the branching strategy through tmb's tools when you ask it to, but it never waives: tmb refuses an agent's waiver. The rule is in [ENGINE.md](architecture-ENGINE#ways-into-the-engine).
 
 - Each runs only on a terminal, and asks you to type yes first. Anything else changes nothing.
 - Without a terminal, as in an agent's shell, it is refused, does nothing and records nothing.

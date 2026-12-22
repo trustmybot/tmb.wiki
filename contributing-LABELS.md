@@ -4,11 +4,11 @@
 
 The issue labels on trustmybot/tmb, tmb's own board, as [`.github/labels.toml`](https://github.com/trustmybot/tmb/blob/dev/.github/labels.toml) holds them, and how a contributor uses them. The design of fields and labels is in [ISSUES.md](architecture-ISSUES).
 
-Neither type nor priority is a label: type is GitHub's issue type (trustmybot/tmb#403) and priority is GitHub's Priority field. `tmb feedback` sends the issue type Bug ([ISSUES.md](architecture-ISSUES) has when it lands).
+GitHub stores the issue type. A board can track priority in a Projects field. The local tmb priority is separate and does not sync with that field. `tmb feedback` sends the issue type Bug ([ISSUES.md](architecture-ISSUES) has when it lands).
 
 ## Rule: one area label, the Priority field and the issue type
 
-Every issue carries exactly **one area label**, a value in **the Priority field** and **one issue type**. Themes are optional. An issue that misses one of them keeps `status/needs-triage` until it is fixed.
+Every issue carries exactly **one area label**, a value in **the board’s Priority field** and **one issue type**. Themes are optional. An issue that misses one of them keeps `status/needs-triage` until it is fixed.
 
 ```mermaid
 flowchart LR
@@ -43,7 +43,7 @@ Type is GitHub's issue type, set on the issue, not a label.
 
 ### Priority — at most one
 
-Priority is tmb's own field, local to the record and never synced: GitHub has no built-in issue priority ([TRAJECTORY.md](architecture-TRAJECTORY)). The board has no priority label.
+A board priority change leaves the value in tmb's record unchanged. GitHub has no built-in issue priority ([TRAJECTORY.md](architecture-TRAJECTORY)). The board has no priority label.
 
 | Value | Means |
 |---|---|

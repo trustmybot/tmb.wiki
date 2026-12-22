@@ -22,6 +22,7 @@
 - [Contributing](contributing)
 - [DB enums](contributing-ENUMS)
 - [Labels](contributing-LABELS)
+- [The price list](contributing-PRICE_LIST)
 - [Releasing](contributing-RELEASE)
 
 **flows**

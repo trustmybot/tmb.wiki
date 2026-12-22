@@ -18,6 +18,7 @@ flowchart LR
 | [RELEASE.md](contributing-RELEASE) | The dev, rc and stable channels, and how a release is cut |
 | [LABELS.md](contributing-LABELS) | The issue labels and the rule for them |
 | [ENUMS.md](contributing-ENUMS) | Every set of allowed values in the record, the code graph and the code |
+| [PRICE_LIST.md](contributing-PRICE_LIST) | The vendors' token prices: the published file's format, and the daily job that writes it |
 | [`TRAJECTORY.md`](architecture-TRAJECTORY#details-schema), [`CODE_GRAPH.md`](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md#schema) | The tables of the record and the code graph |
 | [`CONFIG.md`](architecture-CONFIG) | The settings keys |
 
@@ -90,6 +91,7 @@ flowchart LR
 |---|---|
 | A pull request, or a push to `dev` | `test` (typecheck, the component boundary lint, `bun test` and the link lint) and `chain` (the whole chain in a container, without its model steps, trustmybot/tmb#260). `test` is the one required check. |
 | After each merge to `dev` | The dev channel's build. It does not block a pull request ([RELEASE.md](contributing-RELEASE)). |
+| Once a day | The price list's job. It does not touch `dev` or a pull request ([PRICE_LIST.md](contributing-PRICE_LIST)). |
 | A version tag | The heavy jobs. They do not block a pull request ([RELEASE.md](contributing-RELEASE)). |
 
 - **Example 1.** A docs pull request runs `test` and `chain` on Linux, and merges once `test` is green.

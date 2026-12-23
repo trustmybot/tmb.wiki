@@ -32,7 +32,7 @@
 - [First contact](flows-2_ONBOARD)
 - [Git workflow](flows-3_GIT)
 - [Agent task handling](flows-3_TASKS)
-- [Branching strategies](flows-3_WORKFLOW)
+- [The feature branch](flows-3_WORKFLOW)
 - [Extending the team](flows-4_EXTENDING)
 - [The list of tmb's flows](flows-FLOWS)
 

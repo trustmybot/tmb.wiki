@@ -270,5 +270,5 @@ On tmb's own board, a bug report tmb drafts and the web form share one field lis
 | They do not | Because |
 |---|---|
 | Say the type or the priority | The remote has a field for each ([Fields before labels](#fields-before-labels)) |
-| Replace the milestone | A milestone says which body of work an issue belongs to, and a feature branch collects the tasks of one topic in it ([3_WORKFLOW.md](flows-3_WORKFLOW)) |
-| Carry state tmb already records | A task's lifecycle and the review unit it started under live in the record, not in labels ([3_TASKS.md](flows-3_TASKS), [3_WORKFLOW.md](flows-3_WORKFLOW)) |
+| Replace the milestone | A milestone says which body of work an issue belongs to, and a feature branch collects the tasks of one pull request in it ([3_WORKFLOW.md](flows-3_WORKFLOW)) |
+| Carry state tmb already records | A task's lifecycle lives in the record, not in labels ([3_TASKS.md](flows-3_TASKS)) |

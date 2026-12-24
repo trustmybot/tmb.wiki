@@ -69,6 +69,6 @@ The words for the steps. The first column names the page a word comes from. The 
 | [3_GIT](flows-3_GIT) | Feature branch | A branch that collects the tasks of one pull request. |
 | [3_GIT](flows-3_GIT) | Fast-forward merge | Putting a closed task's commit on its feature branch: the branch moves to the commit, rebased onto the tip first if another task landed. |
 | [3_TASKS](flows-3_TASKS) | Abandon | Ending a task or a feature branch without its work, with a reason. Its worktree and branch stay if they hold work. |
-| [3_WORKFLOW](flows-3_WORKFLOW#feature-branch-review) | Review group | One task's commits on a feature branch, listed in the branch's brief in the order they landed. The reviewer reads each group against its task's spec. |
+| [3_WORKFLOW](flows-3_WORKFLOW#feature-branch-review) | Review group | One task's commits on a feature branch, listed in the branch's brief in the order they landed. The reviewer reads each group with its task's spec. |
 | [4_EXTENDING](flows-4_EXTENDING) | Skill | Guidance for a role: tmb's own, the project's or a published one. It loads on its description, unless a role preloads it. |
 | [4_EXTENDING](flows-4_EXTENDING) | Published extension | A published skill, tool server or host plugin that the planner finds, vets and installs after the Human's yes. A published skill from git ships; the registry, tool servers and host plugins are Planned (trustmybot/tmb#112). |

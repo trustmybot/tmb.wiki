@@ -9,6 +9,7 @@
 - [The command plan](architecture-COMMAND_PLAN)
 - [Configuration](architecture-CONFIG)
 - [The engine](architecture-ENGINE)
+- [GitHub's fields, and where tmb keeps them](architecture-GITHUB_FIELDS)
 - [Issues: fields and labels](architecture-ISSUES)
 - [Memory model](architecture-MEMORY)
 - [Paper review](architecture-PAPER_REVIEW)

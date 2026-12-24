@@ -48,7 +48,7 @@ tmb keeps each fact in exactly one of three layers: the lowest layer that can ho
 
 - **Example.** A rule that a check can enforce goes in code. A relationship that the code graph can derive goes in the code graph. Only the design and its reasons stay in these docs.
 - **Edge case 1.** A page here starts naming symbols. The detail has drifted into the wrong layer: move it down, do not copy it.
-- **Exception 1.** A table that names code, kept by hand and checked against the code in both directions by a freshness test: the schema tables in [TRAJECTORY.md](architecture-TRAJECTORY#details-schema), and the key headings in [CONFIG.md](architecture-CONFIG#keys). The test fails naming each row or heading that drifted.
+- **Exception 1.** A table that names code, kept by hand and checked against the code in both directions by a freshness test: the schema tables in [TRAJECTORY.md](architecture-TRAJECTORY#details-schema), the columns in [GITHUB_FIELDS.md](architecture-GITHUB_FIELDS), and the key headings in [CONFIG.md](architecture-CONFIG#keys). The test fails naming each row or heading that drifted.
 - **Exception 2.** The install and debugging sections of a detail page may name what a user types or sees: commands, settings, environment variables, messages and file locations. They never name internal functions or tables.
 - **Where the rule comes from.** Our experience of design and code drifting apart, not research evidence that it prevents that drift.
 
@@ -86,10 +86,11 @@ New to tmb? Read in this order:
 5. [ENGINE.md](architecture-ENGINE) — how the engine is reached, where it judges, and what tmb writes and where.
 6. [MEMORY.md](architecture-MEMORY) — what an agent loads, keeps and writes back, and what each costs.
 7. [TRAJECTORY.md](architecture-TRAJECTORY) — what is recorded, and how work is resumed from it. The rules come first, the schema after.
-8. [ISSUES.md](architecture-ISSUES) — an issue's fields and labels.
-9. [CONFIG.md](architecture-CONFIG) — every setting, where it lives and who may set it.
-10. [COMMAND_PLAN.md](architecture-COMMAND_PLAN) — how a command says what it would do and asks, before it runs.
-11. [PAPER_REVIEW.md](architecture-PAPER_REVIEW) — how a research paper's claims are checked by code, as an argument graph. Planned.
+8. [GITHUB_FIELDS.md](architecture-GITHUB_FIELDS) — each field GitHub gives, and where the record keeps it or why not.
+9. [ISSUES.md](architecture-ISSUES) — an issue's fields and labels.
+10. [CONFIG.md](architecture-CONFIG) — every setting, where it lives and who may set it.
+11. [COMMAND_PLAN.md](architecture-COMMAND_PLAN) — how a command says what it would do and asks, before it runs.
+12. [PAPER_REVIEW.md](architecture-PAPER_REVIEW) — how a research paper's claims are checked by code, as an argument graph. Planned.
 
 | Question | Read |
 |---|---|

@@ -233,7 +233,7 @@ The Human on three pages ([docs/README.md](Home), [the architecture's README](ar
 | cmd:freeze | tmb freeze |  |
 | cmd:unfreeze | tmb unfreeze |  |
 | cmd:role | tmb role |  |
-| cmd:skill | tmb skill, tmb skill install, tmb skill remove, tmb skill list, tmb skill vet |  |
+| cmd:skill | tmb skill, tmb skill install, tmb skill restore, tmb skill remove, tmb skill list, tmb skill vet, tmb skill draft |  |
 | cmd:issue | tmb issue, tmb issue show, tmb issue list |  |
 | cmd:feature | tmb feature, tmb feature list, tmb feature brief |  |
 | cmd:task | tmb task, tmb task list, tmb task brief |  |

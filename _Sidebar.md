@@ -7,6 +7,7 @@
 - [Architecture](architecture)
 - [The host adapter](architecture-ADAPTERS)
 - [The command plan](architecture-COMMAND_PLAN)
+- [Communication](architecture-COMMUNICATION)
 - [Configuration](architecture-CONFIG)
 - [The engine](architecture-ENGINE)
 - [GitHub's fields, and where tmb keeps them](architecture-GITHUB_FIELDS)
@@ -35,6 +36,7 @@
 - [Agent task handling](flows-3_TASKS)
 - [The feature branch](flows-3_WORKFLOW)
 - [Extending the team](flows-4_EXTENDING)
+- [Communication between sessions](flows-7_COMMUNICATION)
 - [The list of tmb's flows](flows-FLOWS)
 
 **models**

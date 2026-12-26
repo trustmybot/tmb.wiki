@@ -91,6 +91,7 @@ New to tmb? Read in this order:
 10. [CONFIG.md](architecture-CONFIG) — every setting, where it lives and who may set it.
 11. [COMMAND_PLAN.md](architecture-COMMAND_PLAN) — how a command says what it would do and asks, before it runs.
 12. [PAPER_REVIEW.md](architecture-PAPER_REVIEW) — how a research paper's claims are checked by code, as an argument graph. Planned.
+13. [COMMUNICATION.md](architecture-COMMUNICATION) — who hears of a change, and how planner sessions talk to each other. In part Planned (trustmybot/tmb#1146).
 
 | Question | Read |
 |---|---|
@@ -130,7 +131,8 @@ The words for tmb's parts. tmb prefers the name a developer already knows. The p
 | [ADAPTERS](architecture-ADAPTERS) | Host adapter | The one part of tmb that knows a host: its file formats, its events and its limits. |
 | [TRAJECTORY](architecture-TRAJECTORY) | Record | The record of the work: what was asked, decided, done and judged, kept as events in one file per workspace. |
 | [TRAJECTORY](architecture-TRAJECTORY) | Run | One start of a worker or the reviewer, from the gate's allow to its end, finished or stopped. |
-| [TRAJECTORY](architecture-TRAJECTORY#when-the-syncer-runs) | Syncer | The part that reads the remote's issues, comments, milestones and pull requests into the record. |
+| [COMMUNICATION](architecture-COMMUNICATION#when-the-syncer-runs) | Syncer | The part that reads the remote's issues, comments, milestones and pull requests into the record. |
+| [COMMUNICATION](architecture-COMMUNICATION) | bro2bro | The part that decides which planner sessions hear of something and delivers it, messages between them included. In part Planned (trustmybot/tmb#1146). |
 | [ADAPTERS](architecture-ADAPTERS) | Brief | What the engine gives an agent to start from: a task's spec and worktree, or a feature branch's tasks and their commits. |
 | [code-graph](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md) | Code graph | The index of a project's files, its symbols and the edges between them. |
 | [code-graph](https://github.com/trustmybot/code-graph/blob/main/docs/CODE_GRAPH.md) | Overlay | A snapshot of the code graph laid on top of the base branch's, for an open task's commit or a feature branch's tip. |

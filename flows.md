@@ -28,6 +28,7 @@ flowchart LR
 | 3. Agent task handling | [3_WORKFLOW.md](flows-3_WORKFLOW) | The feature branch: its review and its pull request |
 | 3. Agent task handling | [3_GIT.md](flows-3_GIT) | Where the work sits in git at each step, and in which repo |
 | 4. Extending the team | [4_EXTENDING.md](flows-4_EXTENDING) | Agents, skills and published extensions a project adds |
+| 7. Communication | [7_COMMUNICATION.md](flows-7_COMMUNICATION) | How a change reaches the right planner session, notices and requests between sessions. In part Planned (trustmybot/tmb#1146) |
 
 - **Edge case.** A page with no number is not a flow page. Two things that are not flows ([FLOWS.md](flows-FLOWS) decides which are) have their steps in an architecture page, because a part owns them more than a sequence does: parallel sessions in [ROLES.md](architecture-ROLES#parallel-sessions) and the unattended run in [ENGINE.md](architecture-ENGINE#unattended-mode).
 
@@ -72,3 +73,5 @@ The words for the steps. The first column names the page a word comes from. The 
 | [3_WORKFLOW](flows-3_WORKFLOW#feature-branch-review) | Review group | One task's commits on a feature branch, listed in the branch's brief in the order they landed. The reviewer reads each group with its task's spec. |
 | [4_EXTENDING](flows-4_EXTENDING) | Skill | Guidance for a role: tmb's own, the project's or a published one. It loads on its description, unless a role preloads it. |
 | [4_EXTENDING](flows-4_EXTENDING) | Published extension | A published skill, tool server or host plugin that the planner finds, vets and installs after the user's yes. A published skill from git ships; the registry, tool servers and host plugins are Planned (trustmybot/tmb#112). |
+| [7_COMMUNICATION](flows-7_COMMUNICATION) | Notice | A message to every planner session. It holds until it is lifted and asks for no answer. |
+| [7_COMMUNICATION](flows-7_COMMUNICATION) | Request | A message that asks for work. One planner session claims it. |
